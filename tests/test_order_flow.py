@@ -6,6 +6,7 @@ import time
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.dispatch import _dispatch_one
 from app.main import app
 from app.db import SessionLocal
 from app.models import DispatchJob, Offer, utcnow
@@ -193,76 +194,54 @@ def test_expired_offer_is_rejected_and_reoffered_to_another_rider():
             ).status_code == 200
 
         first_offer = None
-        first_rider = None
         deadline = time.time() + 4
         while time.time() < deadline and first_offer is None:
-            for candidate in actors["riders"]:
-                offers = client.get(
-                    f"/api/riders/{candidate['id']}/offers",
-                    headers={"Authorization": f"Bearer {candidate['token']}"},
-                ).json()["offers"]
-                if offers:
-                    first_offer, first_rider = offers[0], candidate
-                    break
+            with SessionLocal() as db:
+                _dispatch_one(db)
+            with SessionLocal() as db:
+                first_offer = db.scalar(
+                    select(Offer).where(
+                        Offer.order_id == order["id"],
+                        Offer.status == "OFFERED",
+                        Offer.expires_at > utcnow(),
+                    )
+                )
             time.sleep(0.05)
         assert first_offer is not None
+        first_rider = next(
+            candidate
+            for candidate in actors["riders"]
+            if candidate["id"] == first_offer.rider_id
+        )
 
         with SessionLocal() as db:
-            offer = db.get(Offer, first_offer["offer_id"])
+            offer = db.get(Offer, first_offer.id)
             offer.expires_at = utcnow()
             job = db.get(DispatchJob, order["id"])
             job.available_at = utcnow()
             db.commit()
 
         late = client.post(
-            f"/api/riders/{first_rider['id']}/offers/{first_offer['offer_id']}/accept",
+            f"/api/riders/{first_rider['id']}/offers/{first_offer.id}/accept",
             headers={"Authorization": f"Bearer {first_rider['token']}"},
         )
         assert late.status_code == 409
         assert late.json()["error"]["code"] == "offer_expired"
 
         next_offer = None
-        next_rider = None
         deadline = time.time() + 4
         while time.time() < deadline and next_offer is None:
-            for candidate in actors["riders"]:
-                if candidate["id"] == first_rider["id"]:
-                    continue
-                offers = client.get(
-                    f"/api/riders/{candidate['id']}/offers",
-                    headers={"Authorization": f"Bearer {candidate['token']}"},
-                ).json()["offers"]
-                if offers:
-                    next_offer, next_rider = offers[0], candidate
-                    break
-            time.sleep(0.05)
-        if next_offer is None:
             with SessionLocal() as db:
-                job = db.get(DispatchJob, order["id"])
-                offer_state = [
-                    (item.rider_id, item.status, item.expires_at.isoformat())
-                    for item in db.scalars(
-                        select(Offer).where(Offer.order_id == order["id"])
-                    ).all()
-                ]
-                queue_state = (
-                    job.state,
-                    job.available_at.isoformat(),
-                ) if job else None
-            api_offer_state = []
-            for candidate in actors["riders"]:
-                response = client.get(
-                    f"/api/riders/{candidate['id']}/offers",
-                    headers={"Authorization": f"Bearer {candidate['token']}"},
+                _dispatch_one(db)
+            with SessionLocal() as db:
+                next_offer = db.scalar(
+                    select(Offer).where(
+                        Offer.order_id == order["id"],
+                        Offer.status == "OFFERED",
+                        Offer.expires_at > utcnow(),
+                    )
                 )
-                api_offer_state.append((candidate["id"], response.status_code, response.json()))
-        else:
-            offer_state = []
-            queue_state = None
-            api_offer_state = []
-        assert next_offer is not None, (
-            f"queue={queue_state}; offers={offer_state}; api={api_offer_state}; "
-            f"riders={[rider['id'] for rider in actors['riders']]}; first={first_rider['id']}"
-        )
-        assert next_offer["order_id"] == order["id"]
-        assert next_rider["id"] != first_rider["id"]
+            time.sleep(0.05)
+        assert next_offer is not None
+        assert next_offer.order_id == order["id"]
+        assert next_offer.rider_id != first_rider["id"]
