@@ -136,6 +136,7 @@ def test_payment_gated_idempotent_order_dispatch_and_acceptance():
 
 def test_validation_errors_use_the_shared_error_shape():
     with TestClient(app) as client:
+        assert client.get("/health").json() == {"status": "ok"}
         response = client.post("/api/eval/actors", json={"riders": -1})
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "validation_error"

@@ -16,16 +16,18 @@ uvicorn app.main:app --reload
 SQLite is the local default. For deployment, set `DATABASE_URL` to a PostgreSQL connection string such as `postgresql+psycopg://user:password@host:5432/tomato`; do not use SQLite for multiple service processes. Tables are created at startup.
 
 For a local PostgreSQL-backed deployment, set the secrets in `.env` and run `docker compose up --build`; the app is exposed on port 8000. The compose file includes development-only database credentials—replace them and set strong secrets before any public deployment.
+Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then replace the sample database password, JWT secret, and admin bootstrap token. `JWT_SECRET` must be at least 32 bytes; the app refuses to start without it. Compose requires the database password and bootstrap token rather than silently using unsafe defaults. The container runs as a non-root user, and `/health` checks database readiness.
 
 Important environment settings:
 
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | SQLAlchemy database URL |
-| `JWT_SECRET` | HS256 bearer token signing key |
+| `POSTGRES_PASSWORD` | Compose PostgreSQL password; use alphanumeric characters so it is safe in the connection URL |
+| `JWT_SECRET` | Required HS256 bearer token signing key (at least 32 bytes) |
 | `WEBHOOK_SECRET` | Payment webhook HMAC secret; use `whsec_aiopen_r2_test` for the evaluation deployment |
 | `ENABLE_EVAL_ACTORS` | Set to `true` only in the evaluation deployment to enable `/api/eval/actors` |
-| `ADMIN_BOOTSTRAP_TOKEN` | One-time secret for the first admin at `/api/auth/bootstrap-admin` |
+| `ADMIN_BOOTSTRAP_TOKEN` | One-time secret for the first admin at `/api/auth/bootstrap-admin`; required by Compose |
 | `DISPATCH_RADIUS_KM` | Rider search radius (default 5 km) |
 
 After bootstrapping the first admin, create restaurants and riders through `POST /api/admin/users`. Customers can self-register through `POST /api/auth/register`. Both return a bearer token. Rider registration by an admin requires an initial `latitude` and `longitude`.
