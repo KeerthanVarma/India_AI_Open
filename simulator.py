@@ -16,6 +16,8 @@ DEFAULT_ORDER_COUNT = 300
 DEFAULT_RIDER_COUNT = 100
 SIMULATION_DEADLINE_SECONDS = 120
 ORDER_CREATION_CONCURRENCY = 10
+RIDER_REQUEST_CONCURRENCY = 10
+OFFER_ACCEPT_CONCURRENCY = 10
 LOCATION_PING_INTERVAL_SECONDS = 5
 OFFER_POLL_INTERVAL_SECONDS = 0.5
 
@@ -113,32 +115,35 @@ async def run(
         )
         pending_order_ids = {order["id"] for order in orders}
         last_location_ping = {}
+        rider_request_semaphore = asyncio.Semaphore(RIDER_REQUEST_CONCURRENCY)
+        offer_accept_semaphore = asyncio.Semaphore(OFFER_ACCEPT_CONCURRENCY)
 
         while pending_order_ids and time.monotonic() < deadline:
             async def ping_and_collect(rider: dict, index: int):
-                rider_headers = {"Authorization": f"Bearer {rider['token']}"}
-                now = time.monotonic()
-                if (
-                    now - last_location_ping.get(rider["id"], 0)
-                    >= LOCATION_PING_INTERVAL_SECONDS
-                ):
-                    phase = now / LOCATION_PING_INTERVAL_SECONDS + index
-                    location_response = await client.post(
-                        f"/api/riders/{rider['id']}/location",
+                async with rider_request_semaphore:
+                    rider_headers = {"Authorization": f"Bearer {rider['token']}"}
+                    now = time.monotonic()
+                    if (
+                        now - last_location_ping.get(rider["id"], 0)
+                        >= LOCATION_PING_INTERVAL_SECONDS
+                    ):
+                        phase = now / LOCATION_PING_INTERVAL_SECONDS + index
+                        location_response = await client.post(
+                            f"/api/riders/{rider['id']}/location",
+                            headers=rider_headers,
+                            json={
+                                "latitude": NEAR["lat"] + math.sin(phase) * 0.001,
+                                "longitude": NEAR["lng"] + math.cos(phase) * 0.001,
+                            },
+                        )
+                        location_response.raise_for_status()
+                        last_location_ping[rider["id"]] = time.monotonic()
+                    offer_response = await client.get(
+                        f"/api/riders/{rider['id']}/offers",
                         headers=rider_headers,
-                        json={
-                            "latitude": NEAR["lat"] + math.sin(phase) * 0.001,
-                            "longitude": NEAR["lng"] + math.cos(phase) * 0.001,
-                        },
                     )
-                    location_response.raise_for_status()
-                    last_location_ping[rider["id"]] = time.monotonic()
-                offer_response = await client.get(
-                    f"/api/riders/{rider['id']}/offers",
-                    headers=rider_headers,
-                )
-                offer_response.raise_for_status()
-                return rider, rider_headers, offer_response.json()["offers"]
+                    offer_response.raise_for_status()
+                    return rider, rider_headers, offer_response.json()["offers"]
 
             snapshots = await asyncio.gather(
                 *(
@@ -155,10 +160,11 @@ async def run(
 
             async def accept_offer(job):
                 rider, headers, offer = job
-                response = await client.post(
-                    f"/api/riders/{rider['id']}/offers/{offer['offer_id']}/accept",
-                    headers=headers,
-                )
+                async with offer_accept_semaphore:
+                    response = await client.post(
+                        f"/api/riders/{rider['id']}/offers/{offer['offer_id']}/accept",
+                        headers=headers,
+                    )
                 if response.status_code in (200, 409):
                     return response, rider, offer
                 response.raise_for_status()
