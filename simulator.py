@@ -15,7 +15,9 @@ NEAR = {"lat": 23.0, "lng": 72.5}
 DEFAULT_ORDER_COUNT = 300
 DEFAULT_RIDER_COUNT = 100
 SIMULATION_DEADLINE_SECONDS = 120
-ORDER_CREATION_CONCURRENCY = 50
+ORDER_CREATION_CONCURRENCY = 10
+LOCATION_PING_INTERVAL_SECONDS = 5
+OFFER_POLL_INTERVAL_SECONDS = 0.5
 
 
 def signed_event(order_id: str, amount: str) -> tuple[bytes, dict[str, str]]:
@@ -110,20 +112,27 @@ async def run(
             )
         )
         pending_order_ids = {order["id"] for order in orders}
+        last_location_ping = {}
 
         while pending_order_ids and time.monotonic() < deadline:
             async def ping_and_collect(rider: dict, index: int):
                 rider_headers = {"Authorization": f"Bearer {rider['token']}"}
-                phase = time.monotonic() / 4 + index
-                location_response = await client.post(
-                    f"/api/riders/{rider['id']}/location",
-                    headers=rider_headers,
-                    json={
-                        "latitude": NEAR["lat"] + math.sin(phase) * 0.001,
-                        "longitude": NEAR["lng"] + math.cos(phase) * 0.001,
-                    },
-                )
-                location_response.raise_for_status()
+                now = time.monotonic()
+                if (
+                    now - last_location_ping.get(rider["id"], 0)
+                    >= LOCATION_PING_INTERVAL_SECONDS
+                ):
+                    phase = now / LOCATION_PING_INTERVAL_SECONDS + index
+                    location_response = await client.post(
+                        f"/api/riders/{rider['id']}/location",
+                        headers=rider_headers,
+                        json={
+                            "latitude": NEAR["lat"] + math.sin(phase) * 0.001,
+                            "longitude": NEAR["lng"] + math.cos(phase) * 0.001,
+                        },
+                    )
+                    location_response.raise_for_status()
+                    last_location_ping[rider["id"]] = time.monotonic()
                 offer_response = await client.get(
                     f"/api/riders/{rider['id']}/offers",
                     headers=rider_headers,
@@ -175,7 +184,7 @@ async def run(
                                 f"Order {offer['order_id']} did not transition to {status}"
                             )
             if pending_order_ids:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(OFFER_POLL_INTERVAL_SECONDS)
 
         completed = len(orders) - len(pending_order_ids)
         elapsed = time.monotonic() - started_at

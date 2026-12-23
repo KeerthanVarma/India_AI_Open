@@ -67,7 +67,7 @@ jobs:
         run: |
           uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/tomato-api.log 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" || true' EXIT
+          trap 'status=$?; if [ "$status" -ne 0 ]; then cat /tmp/tomato-api.log; fi; kill "$server_pid" || true' EXIT
           for attempt in {1..30}; do
             if curl --fail --silent http://127.0.0.1:8000/health > /dev/null; then
               break
