@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.dispatch import _dispatch_one
 from app.main import app
 from app.db import SessionLocal
-from app.models import DispatchJob, Offer, utcnow
+from app.models import DispatchJob, Offer, User, utcnow
 
 
 def test_payment_gated_idempotent_order_dispatch_and_acceptance():
@@ -153,6 +153,17 @@ def test_expired_offer_is_rejected_and_reoffered_to_another_rider():
                 "rider_capacity": 2,
             },
         ).json()
+        rider_ids = [rider["id"] for rider in actors["riders"]]
+        with SessionLocal() as db:
+            existing_riders = db.scalars(
+                select(User).where(
+                    User.role == "rider",
+                    User.id.not_in(rider_ids),
+                )
+            ).all()
+            for rider in existing_riders:
+                rider.available = False
+            db.commit()
         customer = actors["customers"][0]
         restaurant = actors["restaurants"][0]
         order_response = client.post(
