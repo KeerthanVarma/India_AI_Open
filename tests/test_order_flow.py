@@ -249,9 +249,20 @@ def test_expired_offer_is_rejected_and_reoffered_to_another_rider():
                     job.state,
                     job.available_at.isoformat(),
                 ) if job else None
+            api_offer_state = []
+            for candidate in actors["riders"]:
+                response = client.get(
+                    f"/api/riders/{candidate['id']}/offers",
+                    headers={"Authorization": f"Bearer {candidate['token']}"},
+                )
+                api_offer_state.append((candidate["id"], response.status_code, response.json()))
         else:
             offer_state = []
             queue_state = None
-        assert next_offer is not None, f"queue={queue_state}; offers={offer_state}"
+            api_offer_state = []
+        assert next_offer is not None, (
+            f"queue={queue_state}; offers={offer_state}; api={api_offer_state}; "
+            f"riders={[rider['id'] for rider in actors['riders']]}; first={first_rider['id']}"
+        )
         assert next_offer["order_id"] == order["id"]
         assert next_rider["id"] != first_rider["id"]
