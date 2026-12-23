@@ -1,0 +1,63 @@
+# Tomato delivery backend
+
+FastAPI service for authenticated ordering, payment-gated state transitions, durable asynchronous dispatch, rider location updates, and SSE tracking. The OpenAPI UI is available at `/docs`.
+
+## Run locally
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+$env:JWT_SECRET = "use-a-long-random-secret"
+$env:ENABLE_EVAL_ACTORS = "true"
+uvicorn app.main:app --reload
+```
+
+SQLite is the local default. For deployment, set `DATABASE_URL` to a PostgreSQL connection string such as `postgresql+psycopg://user:password@host:5432/tomato`; do not use SQLite for multiple service processes. Tables are created at startup.
+
+For a local PostgreSQL-backed deployment, set the secrets in `.env` and run `docker compose up --build`; the app is exposed on port 8000. The compose file includes development-only database credentials—replace them and set strong secrets before any public deployment.
+
+Important environment settings:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | SQLAlchemy database URL |
+| `JWT_SECRET` | HS256 bearer token signing key |
+| `WEBHOOK_SECRET` | Payment webhook HMAC secret; use `whsec_aiopen_r2_test` for the evaluation deployment |
+| `ENABLE_EVAL_ACTORS` | Set to `true` only in the evaluation deployment to enable `/api/eval/actors` |
+| `ADMIN_BOOTSTRAP_TOKEN` | One-time secret for the first admin at `/api/auth/bootstrap-admin` |
+| `DISPATCH_RADIUS_KM` | Rider search radius (default 5 km) |
+
+After bootstrapping the first admin, create restaurants and riders through `POST /api/admin/users`. Customers can self-register through `POST /api/auth/register`. Both return a bearer token. Rider registration by an admin requires an initial `latitude` and `longitude`.
+
+## API outline
+
+- `POST /api/orders` — customer bearer token, `Idempotency-Key`, restaurant ID, line items, and delivery coordinates (top-level `delivery_latitude`/`delivery_longitude` or `delivery_address: {lat, lng}`). Returns `id`, `status`, and `total`.
+- `POST /api/payments/webhook` — signed `payment.succeeded` event. The signature is `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. Replays with the same event ID and body are idempotent; signatures older than five minutes are rejected.
+- `POST /api/orders/{id}/status` — restaurant/admin moves an order to `ACCEPTED` and `READY`; only the assigned rider/admin can move it to `PICKED_UP` and `DELIVERED`. Customers and restaurants may cancel before `READY`. Acceptance and readiness require successful payment.
+- `POST /api/riders/{id}/location` — rider bearer token; updates the rider's current coordinate and last-seen time. A rider with no ping for 60 seconds is excluded from dispatch.
+- `GET /api/riders/{id}/offers` and `POST /api/riders/{id}/offers/{offerId}/accept` — list and accept a rider's live offers. Offers expire after 30 seconds; late acceptance returns `409` and the order is re-queued.
+- `GET /api/orders/{id}` — authorized order details.
+- `GET /api/orders/{id}/track` — authenticated Server-Sent Events. Send `Authorization: Bearer <token>` and optionally `Last-Event-ID`; event payloads include status, rider coordinates, and a distance-based ETA when available.
+- `POST /api/support/ask` — customer-only, order-grounded answers to tracking and delay questions. Answers and operations delay classifications use database lookup tools and explicitly report when order data does not establish a cause.
+
+All errors use `{"error":{"code":"...","message":"..."}}`; validation errors additionally include `details`.
+
+## Dispatch and concurrency
+
+Changing an order to `READY` writes a dispatch job in the same transaction. A service-lifecycle worker polls this durable queue outside the HTTP request. PostgreSQL row locks with `SKIP LOCKED` claim work, lock a candidate rider before reserving capacity, and serialize changes to the order. The partial unique index allows at most one live offer per order. An outstanding offer reserves a rider-capacity slot; on acceptance, that reservation becomes an assigned active order, with the rider row locked while capacity is checked. The dispatch job remains scheduled for the offer's expiry, so timeout and re-queue are atomic and do not depend on a second transaction. Expired riders are skipped on subsequent offers. Thus a late offer cannot be accepted, and another worker cannot create a second live offer for the same order.
+
+Rider pings overwrite the current coordinate, geohash cell, and freshness timestamp on the rider row rather than accumulating a location-history row per ping. An index on the geohash cell narrows the indexed search to cells covering the coordinate bounding box; dispatch then ranks the remaining fresh riders by Haversine distance. The queue is persisted in the same database, so no separate broker is required for this single-service deployment.
+
+For production, run against PostgreSQL and use a strong `JWT_SECRET`, `WEBHOOK_SECRET`, and `ADMIN_BOOTSTRAP_TOKEN`. Multiple service processes can safely share the queue through database row locking. The worker is intentionally in the application lifecycle for a single deployable; the queue can later be moved to Redis Streams without changing the order HTTP contract.
+
+## Test
+
+```powershell
+pip install -r requirements.txt
+pytest -q
+```
+
+The dispatch race test runs when `TOMATO_TEST_DATABASE_URL` points to a dedicated PostgreSQL test database; it is skipped on SQLite because SQLite does not implement row-level `FOR UPDATE` locks. `python simulator.py --base-url http://localhost:8000` runs the 200-order/100-rider evaluation simulator against a running service with eval actors enabled.
+
+GitHub Actions runs the complete test suite against a temporary PostgreSQL 16 service on pushes and pull requests.

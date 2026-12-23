@@ -1,0 +1,15 @@
+import os
+
+
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./tomato.db")
+JWT_SECRET = os.getenv("JWT_SECRET", "local-development-secret-change-me")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "whsec_aiopen_r2_test")
+ADMIN_BOOTSTRAP_TOKEN = os.getenv("ADMIN_BOOTSTRAP_TOKEN", "")
+ENABLE_EVAL_ACTORS = os.getenv("ENABLE_EVAL_ACTORS", "false").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+DISPATCH_RADIUS_KM = float(os.getenv("DISPATCH_RADIUS_KM", "5"))
+OFFER_TTL_SECONDS = 30
+RIDER_OFFLINE_SECONDS = 60

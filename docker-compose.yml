@@ -1,0 +1,31 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://tomato:tomato@db:5432/tomato
+      JWT_SECRET: ${JWT_SECRET:-replace-this-before-deploying}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      ADMIN_BOOTSTRAP_TOKEN: ${ADMIN_BOOTSTRAP_TOKEN:-replace-this-before-deploying}
+      ENABLE_EVAL_ACTORS: ${ENABLE_EVAL_ACTORS:-false}
+      DISPATCH_RADIUS_KM: ${DISPATCH_RADIUS_KM:-5}
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato
+      POSTGRES_DB: tomato
+    volumes:
+      - tomato-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  tomato-postgres:
