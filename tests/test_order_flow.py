@@ -4,6 +4,7 @@ import json
 import time
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.main import app
 from app.db import SessionLocal
@@ -235,6 +236,22 @@ def test_expired_offer_is_rejected_and_reoffered_to_another_rider():
                     next_offer, next_rider = offers[0], candidate
                     break
             time.sleep(0.05)
-        assert next_offer is not None
+        if next_offer is None:
+            with SessionLocal() as db:
+                job = db.get(DispatchJob, order["id"])
+                offer_state = [
+                    (item.rider_id, item.status, item.expires_at.isoformat())
+                    for item in db.scalars(
+                        select(Offer).where(Offer.order_id == order["id"])
+                    ).all()
+                ]
+                queue_state = (
+                    job.state,
+                    job.available_at.isoformat(),
+                ) if job else None
+        else:
+            offer_state = []
+            queue_state = None
+        assert next_offer is not None, f"queue={queue_state}; offers={offer_state}"
         assert next_offer["order_id"] == order["id"]
         assert next_rider["id"] != first_rider["id"]
