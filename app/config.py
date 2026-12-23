@@ -2,6 +2,10 @@ import os
 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./tomato.db")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.removeprefix("postgres://")
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.removeprefix("postgresql://")
 JWT_SECRET = os.getenv("JWT_SECRET", "")
 if len(JWT_SECRET.encode("utf-8")) < 32:
     raise RuntimeError("JWT_SECRET must be set to at least 32 bytes")

@@ -18,6 +18,10 @@ SQLite is the local default. For deployment, set `DATABASE_URL` to a PostgreSQL 
 For a local PostgreSQL-backed deployment, set the secrets in `.env` and run `docker compose up --build`; the app is exposed on port 8000. The compose file includes development-only database credentials—replace them and set strong secrets before any public deployment.
 Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then replace the sample database password, JWT secret, and admin bootstrap token. `JWT_SECRET` must be at least 32 bytes; the app refuses to start without it. Compose requires the database password and bootstrap token rather than silently using unsafe defaults. The container runs as a non-root user, and `/health` checks database readiness.
 
+### Render evaluation deployment
+
+The root [`render.yaml`](./render.yaml) defines a free evaluation-only deployment in Singapore with generated JWT/admin secrets, PostgreSQL, health checks, and the required evaluation hooks. In Render, create a Blueprint from this public repository and review its resources before syncing. This template intentionally sets the test webhook secret and enables actor creation; do not use it for real payments or production traffic. Render's free web service can sleep when idle, and its free PostgreSQL database expires after 30 days. Upgrade both plans and replace the webhook secret before any durable/public production use. The app automatically adapts Render's `postgres://`/`postgresql://` database URL to the installed psycopg driver.
+
 Important environment settings:
 
 | Variable | Purpose |
