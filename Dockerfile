@@ -9,5 +9,5 @@ COPY app ./app
 RUN useradd --system --uid 10001 --create-home tomato \
     && chown tomato:tomato /srv/tomato
 USER tomato
-EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+EXPOSE 10000
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"]

@@ -4,6 +4,7 @@ services:
     ports:
       - "8000:8000"
     environment:
+      PORT: 8000
       DATABASE_URL: postgresql+psycopg://tomato:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/tomato
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
