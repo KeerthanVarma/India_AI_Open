@@ -183,6 +183,7 @@ def test_dispatch_skips_stale_riders_until_they_ping_again():
                 payment_status="SUCCEEDED",
             )
             db.add(order)
+            db.flush()
             db.add(DispatchJob(order_id=order_id, available_at=utcnow(), state="QUEUED"))
             db.commit()
             _dispatch_one(db)
