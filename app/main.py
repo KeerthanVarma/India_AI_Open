@@ -18,7 +18,12 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.auth import current_user, issue_token, new_user, require_roles
-from app.config import ADMIN_BOOTSTRAP_TOKEN, ENABLE_EVAL_ACTORS, WEBHOOK_SECRET
+from app.config import (
+    ADMIN_BOOTSTRAP_TOKEN,
+    ENABLE_EVAL_ACTORS,
+    RIDER_OFFLINE_SECONDS,
+    WEBHOOK_SECRET,
+)
 from app.db import Base, SessionLocal, engine, get_db
 from app.dispatch import _capacity_in_use, _dispatch_one, enqueue_dispatch
 from app.geo import distance_km, eta_minutes, geohash_encode
@@ -387,6 +392,12 @@ def rider_offers(
             Offer.expires_at > now,
         )
     ).all()
+    if (
+        not rider.available
+        or rider.last_seen_at is None
+        or rider.last_seen_at < now - timedelta(seconds=RIDER_OFFLINE_SECONDS)
+    ):
+        offers = []
     return {"offers": [{"offer_id": offer.id, "order_id": offer.order_id} for offer in offers]}
 
 
@@ -433,6 +444,25 @@ def accept_offer(
     locked_rider = db.scalar(
         select(User).where(User.id == rider.id).with_for_update()
     )
+    now = utcnow()
+    if offer.status != "OFFERED" or offer.expires_at <= now:
+        if offer.status == "OFFERED":
+            offer.status = "EXPIRED"
+            enqueue_dispatch(db, order.id)
+            db.commit()
+        fail(409, "offer_expired", "Offer has expired or is no longer available")
+    if (
+        locked_rider is None
+        or not locked_rider.available
+        or locked_rider.last_seen_at is None
+        or locked_rider.last_seen_at < now - timedelta(seconds=RIDER_OFFLINE_SECONDS)
+    ):
+        if locked_rider is not None:
+            locked_rider.available = False
+        offer.status = "CANCELLED"
+        enqueue_dispatch(db, order.id)
+        db.commit()
+        fail(409, "rider_offline", "Rider must send a location ping before accepting an offer")
     if locked_rider is None or _capacity_in_use(db, rider.id, now) > locked_rider.capacity:
         offer.status = "CANCELLED"
         enqueue_dispatch(db, order.id)

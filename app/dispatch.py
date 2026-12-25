@@ -68,9 +68,23 @@ def _dispatch_one(db: Session) -> bool:
         )
     )
     if open_offer is not None:
-        job.available_at = open_offer.expires_at
-        db.commit()
-        return True
+        offered_rider = db.scalar(
+            select(User).where(User.id == open_offer.rider_id).with_for_update()
+        )
+        if (
+            offered_rider is not None
+            and offered_rider.available
+            and offered_rider.last_seen_at is not None
+            and offered_rider.last_seen_at >= now - timedelta(seconds=RIDER_OFFLINE_SECONDS)
+        ):
+            offline_at = offered_rider.last_seen_at + timedelta(seconds=RIDER_OFFLINE_SECONDS)
+            job.available_at = min(open_offer.expires_at, offline_at)
+            db.commit()
+            return True
+        if offered_rider is not None:
+            offered_rider.available = False
+        open_offer.status = "CANCELLED"
+        db.flush()
     expired_offers = db.scalars(
         select(Offer).where(
             Offer.order_id == order.id,
@@ -87,7 +101,7 @@ def _dispatch_one(db: Session) -> bool:
         db.scalars(
             select(Offer.rider_id).where(
                 Offer.order_id == order.id,
-                Offer.status.in_(("EXPIRED", "DECLINED")),
+                Offer.status.in_(("EXPIRED", "DECLINED", "CANCELLED")),
             )
         ).all()
     )
@@ -130,19 +144,27 @@ def _dispatch_one(db: Session) -> bool:
         )
         if rider is None or not rider.available:
             continue
+        if (
+            rider.last_seen_at is None
+            or rider.last_seen_at < now - timedelta(seconds=RIDER_OFFLINE_SECONDS)
+        ):
+            rider.available = False
+            continue
         if _capacity_in_use(db, rider.id, now) >= rider.capacity:
             continue
+        expires_at = now + timedelta(seconds=OFFER_TTL_SECONDS)
         offer = Offer(
             id=str(uuid4()),
             order_id=order.id,
             rider_id=rider.id,
             status="OFFERED",
             offered_at=now,
-            expires_at=now + timedelta(seconds=OFFER_TTL_SECONDS),
+            expires_at=expires_at,
         )
         db.add(offer)
         job.state = "QUEUED"
-        job.available_at = offer.expires_at
+        offline_at = rider.last_seen_at + timedelta(seconds=RIDER_OFFLINE_SECONDS)
+        job.available_at = min(expires_at, offline_at)
         db.add(
             TrackingEvent(
                 order_id=order.id,

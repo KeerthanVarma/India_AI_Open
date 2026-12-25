@@ -221,6 +221,149 @@ def test_dispatch_skips_stale_riders_until_they_ping_again():
             assert offer.rider_id == stale_rider["id"]
 
 
+def test_offline_rider_cannot_accept_a_live_offer():
+    with TestClient(app) as client:
+        actors = client.post(
+            "/api/eval/actors",
+            json={
+                "riders": 1,
+                "restaurants": 1,
+                "customers": 1,
+                "near": {"lat": 23.0, "lng": 72.5},
+                "rider_capacity": 1,
+            },
+        ).json()
+        rider = actors["riders"][0]
+        customer = actors["customers"][0]
+        restaurant = actors["restaurants"][0]
+        order_id = str(uuid4())
+        offer_id = str(uuid4())
+        now = utcnow()
+
+        with SessionLocal() as db:
+            rider_record = db.get(User, rider["id"])
+            assert rider_record is not None
+            rider_record.last_seen_at = now - timedelta(seconds=61)
+            order = Order(
+                id=order_id,
+                customer_id=customer["id"],
+                restaurant_id=restaurant["id"],
+                status="READY",
+                total=Decimal("10.00"),
+                items=[],
+                delivery_latitude=23.0,
+                delivery_longitude=72.5,
+                payment_status="SUCCEEDED",
+            )
+            db.add(order)
+            db.flush()
+            db.add(
+                DispatchJob(
+                    order_id=order_id,
+                    available_at=now + timedelta(seconds=30),
+                    state="QUEUED",
+                )
+            )
+            db.add(
+                Offer(
+                    id=offer_id,
+                    order_id=order_id,
+                    rider_id=rider["id"],
+                    status="OFFERED",
+                    offered_at=now,
+                    expires_at=now + timedelta(seconds=30),
+                )
+            )
+            db.commit()
+
+        headers = {"Authorization": f"Bearer {rider['token']}"}
+        assert client.get(
+            f"/api/riders/{rider['id']}/offers", headers=headers
+        ).json() == {"offers": []}
+        response = client.post(
+            f"/api/riders/{rider['id']}/offers/{offer_id}/accept",
+            headers=headers,
+        )
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "rider_offline"
+
+        with SessionLocal() as db:
+            assert db.get(Offer, offer_id).status == "CANCELLED"
+            assert db.get(Order, order_id).rider_id is None
+            assert db.get(User, rider["id"]).available is False
+
+
+def test_dispatch_cancels_an_offer_when_its_rider_goes_offline():
+    with TestClient(app) as client:
+        actors = client.post(
+            "/api/eval/actors",
+            json={
+                "riders": 2,
+                "restaurants": 1,
+                "customers": 1,
+                "near": {"lat": 23.0, "lng": 72.5},
+                "rider_capacity": 1,
+            },
+        ).json()
+        stale_rider, next_rider = actors["riders"]
+        customer = actors["customers"][0]
+        restaurant = actors["restaurants"][0]
+        order_id = str(uuid4())
+        offer_id = str(uuid4())
+        now = utcnow()
+
+        with SessionLocal() as db:
+            for existing_rider in db.scalars(select(User).where(User.role == "rider")):
+                existing_rider.available = False
+            for actor in actors["riders"]:
+                rider_record = db.get(User, actor["id"])
+                assert rider_record is not None
+                rider_record.available = actor["id"] == stale_rider["id"]
+            stale_record = db.get(User, stale_rider["id"])
+            assert stale_record is not None
+            stale_record.last_seen_at = now - timedelta(seconds=61)
+            db.add(
+                Order(
+                    id=order_id,
+                    customer_id=customer["id"],
+                    restaurant_id=restaurant["id"],
+                    status="READY",
+                    total=Decimal("10.00"),
+                    items=[],
+                    delivery_latitude=23.0,
+                    delivery_longitude=72.5,
+                    payment_status="SUCCEEDED",
+                )
+            )
+            db.flush()
+            db.add(
+                DispatchJob(order_id=order_id, available_at=now, state="QUEUED")
+            )
+            db.add(
+                Offer(
+                    id=offer_id,
+                    order_id=order_id,
+                    rider_id=stale_rider["id"],
+                    status="OFFERED",
+                    offered_at=now - timedelta(seconds=5),
+                    expires_at=now + timedelta(seconds=25),
+                )
+            )
+            db.commit()
+            _dispatch_one(db)
+
+        with SessionLocal() as db:
+            assert db.get(Offer, offer_id).status == "CANCELLED"
+            replacement = db.scalar(
+                select(Offer).where(
+                    Offer.order_id == order_id,
+                    Offer.status == "OFFERED",
+                )
+            )
+            assert replacement is not None
+            assert replacement.rider_id == next_rider["id"]
+
+
 def test_expired_offer_is_rejected_and_reoffered_to_another_rider():
     with TestClient(app) as client:
         actors = client.post(
