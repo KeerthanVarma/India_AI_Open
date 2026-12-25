@@ -14,8 +14,8 @@ let riderMovementTimer = null;
 let riderMovementStartedAt = null;
 let riderMovementProgress = 0;
 let locationPingInFlight = false;
-let riderLocation = { ...NEAR };
-let riderRouteOrigin = { ...NEAR };
+let riderLocation = { latitude: NEAR.lat, longitude: NEAR.lng };
+let riderRouteOrigin = { ...riderLocation };
 
 function updateRiderControls() {
   const assigned = Boolean(activeOrder?.rider_id && rider && riderToken);
@@ -306,8 +306,8 @@ async function makeDemoOrder() {
     });
     rider = actors.riders[0];
     riderToken = rider.token;
-    riderLocation = { ...NEAR };
-    riderRouteOrigin = { ...NEAR };
+    riderLocation = { latitude: NEAR.lat, longitude: NEAR.lng };
+    riderRouteOrigin = { ...riderLocation };
     setMessage("Test actors are ready. Creating your order…", "success");
   }
 
