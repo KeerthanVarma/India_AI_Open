@@ -119,10 +119,11 @@ function setMessage(message, kind = "") {
 }
 
 function setBusy(busy) {
+  const apiReady = $("service-label").textContent === "API online";
   const orderInProgress =
     activeOrder && !["DELIVERED", "CANCELLED"].includes(activeOrder.status);
-  $("run-demo").disabled = busy || orderInProgress;
-  $("create-order").disabled = busy || !actors || orderInProgress;
+  $("run-demo").disabled = busy || !apiReady || orderInProgress;
+  $("create-order").disabled = busy || !apiReady || orderInProgress;
 }
 
 async function api(path, { token, method = "GET", body, signal, extraHeaders = {} } = {}) {
