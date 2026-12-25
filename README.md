@@ -20,7 +20,7 @@ Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then re
 
 ### Render evaluation deployment
 
-The root [`render.yaml`](./render.yaml) defines a free evaluation-only deployment in Singapore with generated JWT/admin secrets, PostgreSQL, health checks, and the required evaluation hooks. In Render, create a Blueprint from this public repository and review its resources before syncing. This template intentionally sets the test webhook secret and enables actor creation; do not use it for real payments or production traffic. Render's free web service can sleep when idle, and its free PostgreSQL database expires after 30 days. Upgrade both plans and replace the webhook secret before any durable/public production use. The app automatically adapts Render's `postgres://`/`postgresql://` database URL to the installed psycopg driver.
+The root [`render.yaml`](./render.yaml) defines a free evaluation-only deployment in Singapore with generated JWT/admin secrets, PostgreSQL, health checks, and the required evaluation hooks. In Render, create a Blueprint from this public repository and review its resources before syncing. This template intentionally sets the test webhook secret and enables actor creation; do not use it for real payments or production traffic. Render's free web service can sleep when idle, and its free PostgreSQL database expires after 30 days. The `render-keep-warm` GitHub Actions workflow pings `/health` every 10 minutes to reduce cold starts. Keeping the service warm continuously can use about 720 of the workspace's 750 monthly free instance-hours, and scheduled jobs can be delayed, so this is not a hard latency guarantee. Upgrade both plans and replace the webhook secret before any durable/public production use. The app automatically adapts Render's `postgres://`/`postgresql://` database URL to the installed psycopg driver.
 
 ### Vercel demo frontend
 
@@ -59,7 +59,7 @@ Changing an order to `READY` writes a dispatch job in the same transaction. A se
 
 Rider pings overwrite the current coordinate, geohash cell, and freshness timestamp on the rider row rather than accumulating a location-history row per ping. An index on the geohash cell narrows the indexed search to cells covering the coordinate bounding box; dispatch then ranks the remaining fresh riders by Haversine distance. The queue is persisted in the same database, so no separate broker is required for this single-service deployment.
 
-The browser tracking client reconnects after a dropped stream and resumes from the last received event ID. The Render Free web service can spin down while idle, so it cannot guarantee the brief's seconds-level dispatch latency after inactivity; use an always-on plan for that SLA.
+The browser tracking client reconnects after a dropped stream and resumes from the last received event ID. The scheduled keep-warm ping reduces Render Free cold starts, but schedule delays and the Free plan's resource limits mean it cannot guarantee the brief's seconds-level dispatch latency; use an always-on plan for a hard SLA.
 
 For production, run against PostgreSQL and use a strong `JWT_SECRET`, `WEBHOOK_SECRET`, and `ADMIN_BOOTSTRAP_TOKEN`. Multiple service processes can safely share the queue through database row locking. The worker is intentionally in the application lifecycle for a single deployable; the queue can later be moved to Redis Streams without changing the order HTTP contract.
 

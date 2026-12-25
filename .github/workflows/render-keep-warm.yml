@@ -1,0 +1,25 @@
+name: Keep Render Free service warm
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-free-keep-warm
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Ping Render health endpoint
+        run: >-
+          curl --fail --silent --show-error
+          --retry 2 --retry-delay 5
+          --connect-timeout 10 --max-time 75
+          https://tomato-api-4mcm.onrender.com/health
