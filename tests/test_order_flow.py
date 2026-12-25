@@ -318,7 +318,7 @@ def test_dispatch_cancels_an_offer_when_its_rider_goes_offline():
             for actor in actors["riders"]:
                 rider_record = db.get(User, actor["id"])
                 assert rider_record is not None
-                rider_record.available = actor["id"] == stale_rider["id"]
+                rider_record.available = True
             stale_record = db.get(User, stale_rider["id"])
             assert stale_record is not None
             stale_record.last_seen_at = now - timedelta(seconds=61)
