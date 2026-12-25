@@ -182,8 +182,6 @@ async function makeDemoOrder() {
   if (!paymentResponse.ok) {
     throw new Error(paymentResult.error?.message || "Mock payment could not be confirmed.");
   }
-  recordEvent("payment_succeeded");
-
   for (const status of ["ACCEPTED", "READY"]) {
     const updated = await api(`/api/orders/${order.id}/status`, {
       method: "POST",
@@ -191,7 +189,6 @@ async function makeDemoOrder() {
       body: { status },
     });
     applyOrderData(updated);
-    recordEvent(`status_changed · ${status}`);
   }
 
   setMessage("Order is ready. Waiting for the nearest rider offer…");
@@ -208,7 +205,6 @@ async function makeDemoOrder() {
       $("move-rider").disabled = false;
       $("complete-delivery").disabled = false;
       setMessage("Rider accepted the offer. Live tracking is connected.", "success");
-      recordEvent("rider_assigned");
       return;
     }
     await pause(1000);
@@ -257,7 +253,6 @@ async function completeDelivery() {
         body: { status },
       });
       applyOrderData(updated);
-      recordEvent(`status_changed · ${status}`);
     }
     setMessage("Delivery completed.", "success");
   } catch (error) {
