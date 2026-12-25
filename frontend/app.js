@@ -9,6 +9,71 @@ let riderToken = null;
 let eventController = null;
 let eventTotal = 0;
 
+function updateOrderStatus(status) {
+  for (const id of ["order-status", "tracking-status"]) {
+    const node = $(id);
+    node.textContent = status;
+    node.dataset.status = status;
+  }
+
+  const stages = [...$("workflow-steps").querySelectorAll(".workflow-step")];
+  const currentIndex = {
+    PLACED: 0,
+    ACCEPTED: 1,
+    READY: 2,
+    PICKED_UP: 3,
+    DELIVERED: 4,
+  }[status];
+  stages.forEach((stage, index) => {
+    stage.classList.toggle("complete", currentIndex !== undefined && index < currentIndex);
+    stage.classList.toggle("active", currentIndex !== undefined && index === currentIndex);
+  });
+}
+
+function updateRiderPosition(location) {
+  const latitude = Number(location.latitude);
+  const longitude = Number(location.longitude);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+  const deliveryLatitude = activeOrder?.latitude ?? NEAR.lat;
+  const deliveryLongitude = activeOrder?.longitude ?? NEAR.lng;
+  const latitudeSpan = Math.max(Math.abs(deliveryLatitude - NEAR.lat), 0.001);
+  const longitudeSpan = Math.max(Math.abs(deliveryLongitude - NEAR.lng), 0.001);
+  const x = Math.max(12, Math.min(88, 14 + ((longitude - (NEAR.lng - longitudeSpan * 0.2)) / (longitudeSpan * 1.4)) * 72));
+  const y = Math.max(12, Math.min(88, 86 - ((latitude - (NEAR.lat - latitudeSpan * 0.2)) / (latitudeSpan * 1.4)) * 72));
+  const marker = $("map-rider");
+  marker.style.left = `${x}%`;
+  marker.style.top = `${y}%`;
+  $("tracking-map").classList.add("has-rider");
+  $("map-location").textContent = `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`;
+
+  const heroMarker = $("hero-rider-marker");
+  heroMarker.style.left = `${x}%`;
+  heroMarker.style.top = `${y}%`;
+}
+
+function resetTrackingView() {
+  eventTotal = 0;
+  const eventList = $("event-list");
+  eventList.replaceChildren();
+  const emptyEvent = document.createElement("li");
+  emptyEvent.className = "empty-event";
+  emptyEvent.textContent = "Live order events will appear here.";
+  eventList.append(emptyEvent);
+  $("event-count").textContent = "0 events";
+  $("tracking-eta").textContent = "—";
+  $("hero-eta").textContent = "--";
+  $("rider-id").textContent = "Not assigned";
+  $("tracking-map").classList.remove("has-rider");
+  $("map-location").textContent = "Waiting for rider assignment";
+  $("map-rider").style.removeProperty("left");
+  $("map-rider").style.removeProperty("top");
+  $("hero-rider-marker").style.removeProperty("left");
+  $("hero-rider-marker").style.removeProperty("top");
+  $("support-answer").textContent = "Create a demo order to ask about it.";
+  $("support-answer").classList.remove("has-answer");
+}
+
 function setMessage(message, kind = "") {
   const node = $("workflow-message");
   node.textContent = message;
@@ -81,20 +146,17 @@ function recordEvent(message) {
 function applyOrderData(order) {
   $("order-summary").hidden = false;
   $("order-id").textContent = order.id;
-  $("order-status").textContent = order.status;
+  updateOrderStatus(order.status);
   $("order-total").textContent = `₹${Number(order.total).toFixed(2)}`;
-  $("tracking-status").textContent = order.status;
   if (order.rider_id) $("rider-id").textContent = `${order.rider_id.slice(0, 8)}…`;
   $("dispatch-label").textContent = order.rider_id ? "Rider assigned" : `Order ${order.status.toLowerCase()}`;
 }
 
 function applyTrackingEvent(event) {
-  if (event.status) {
-    $("tracking-status").textContent = event.status;
-    $("order-status").textContent = event.status;
-  }
+  if (event.status) updateOrderStatus(event.status);
   if (event.rider) {
     $("dispatch-label").textContent = `Rider ${event.rider.id.slice(0, 8)}… is moving`;
+    updateRiderPosition(event.rider);
   }
   if (event.eta_minutes !== undefined) {
     $("tracking-eta").textContent = `${event.eta_minutes} min`;
@@ -219,6 +281,7 @@ async function makeDemoOrder() {
     },
   });
   activeOrder = { ...order, latitude, longitude };
+  resetTrackingView();
   applyOrderData(order);
   $("ask-support").disabled = false;
   $("copy-token").disabled = false;

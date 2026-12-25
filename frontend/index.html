@@ -14,6 +14,12 @@
         <span class="brand-mark" aria-hidden="true">T</span>
         <span>tomato<span class="brand-light">live</span></span>
       </a>
+      <nav class="main-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="#overview">Overview</a>
+        <a class="nav-link" href="#dispatch">Dispatch</a>
+        <a class="nav-link" href="#track">Tracking</a>
+        <a class="nav-link" href="#support">Support</a>
+      </nav>
       <div class="topbar-right">
         <span class="service-pill"><span class="service-dot" id="service-dot"></span><span id="service-label">Connecting</span></span>
         <a class="docs-link" href="/docs" target="_blank" rel="noreferrer">API docs <span aria-hidden="true">↗</span></a>
@@ -21,24 +27,31 @@
     </header>
 
     <main class="shell">
-      <section class="hero">
+      <section class="hero" id="overview">
         <div class="hero-copy">
-          <p class="eyebrow">LAST-MILE, WITHOUT THE GUESSWORK</p>
+          <p class="eyebrow">DELIVERY OPERATIONS PLATFORM</p>
           <h1>Every order has<br><span>a next move.</span></h1>
-          <p class="hero-description">See dispatch happen in real time. Create a safe demo order, watch a rider get assigned, and ask support using live order data.</p>
+          <p class="hero-description">One clear view from paid order to doorstep. Explore live dispatch, rider tracking, and customer support powered by real order data.</p>
           <div class="hero-actions">
-            <button class="button button-primary" id="run-demo">Run live demo <span aria-hidden="true">→</span></button>
-            <a class="button button-secondary" href="#track">Track an order</a>
+            <button class="button button-primary" id="run-demo">Launch live demo <span aria-hidden="true">→</span></button>
+            <a class="button button-secondary" href="#dispatch">Explore dashboard</a>
           </div>
-          <p class="hero-note">Demo actors and orders are stored in the evaluation database.</p>
+          <p class="hero-note"><span class="hero-note-dot"></span> Demo actors and orders use the evaluation API.</p>
         </div>
         <div class="hero-card" aria-label="Dispatch overview">
-          <div class="hero-card-top"><span>DISPATCH CONTROL</span><span class="live-label"><span></span> LIVE</span></div>
-          <div class="route-visual">
+          <div class="hero-card-top"><span>LIVE DISPATCH</span><span class="live-label"><span></span> SYSTEM READY</span></div>
+          <div class="route-visual" id="hero-map">
+            <div class="map-street street-one"></div>
+            <div class="map-street street-two"></div>
+            <div class="map-street street-three"></div>
+            <div class="map-block block-one"></div>
+            <div class="map-block block-two"></div>
+            <div class="map-block block-three"></div>
+            <div class="map-route"><span></span></div>
             <div class="route-point restaurant-point"><span>R</span></div>
-            <div class="route-line"><i></i><i></i><i></i><i></i></div>
-            <div class="route-point rider-point"><span>↗</span></div>
+            <div class="route-point rider-point" id="hero-rider-marker"><span>↗</span></div>
             <div class="route-destination"></div>
+            <span class="map-city-label">AHMEDABAD · INDIA</span>
           </div>
           <div class="hero-card-bottom">
             <div><span class="muted-label">ASSIGNMENT</span><strong id="dispatch-label">Waiting for an order</strong></div>
@@ -47,16 +60,40 @@
         </div>
       </section>
 
+      <section class="service-stats" aria-label="Dispatch service settings">
+        <div class="service-stat"><span class="stat-icon">↗</span><span><strong>5 km</strong><small>dispatch radius</small></span></div>
+        <div class="service-stat"><span class="stat-icon">30</span><span><strong>30 sec</strong><small>rider offer window</small></span></div>
+        <div class="service-stat"><span class="stat-icon">60</span><span><strong>60 sec</strong><small>rider freshness</small></span></div>
+        <div class="service-stat"><span class="stat-icon">SSE</span><span><strong>Live events</strong><small>tracking updates</small></span></div>
+      </section>
+
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">OPERATIONS WORKSPACE</p>
+          <h2>Dispatch console</h2>
+        </div>
+        <span class="workspace-tag"><span></span> READY FOR DEMO</span>
+      </div>
+
       <section class="dashboard-grid">
-        <article class="panel order-panel">
+        <article class="panel order-panel" id="dispatch">
           <div class="panel-heading">
-            <div>
+            <div class="heading-copy">
               <p class="eyebrow">DEMO WORKFLOW</p>
-              <h2>Order dispatch</h2>
+              <h3>Create an order</h3>
             </div>
-            <span class="step-badge">01 — 04</span>
+            <span class="step-badge">LIVE WALKTHROUGH</span>
           </div>
-          <p class="panel-description">The demo creates evaluation actors, places a paid order, readies it, then accepts the rider offer.</p>
+          <p class="panel-description">Follow a real request through payment, restaurant readiness, rider assignment, and delivery.</p>
+          <div class="workflow-steps" id="workflow-steps" aria-label="Order progress">
+            <div class="workflow-step active" data-stage="PLACED"><span>1</span><small>Place</small></div>
+            <i></i>
+            <div class="workflow-step" data-stage="ACCEPTED"><span>2</span><small>Confirm</small></div>
+            <i></i>
+            <div class="workflow-step" data-stage="READY"><span>3</span><small>Dispatch</small></div>
+            <i></i>
+            <div class="workflow-step" data-stage="DELIVERED"><span>4</span><small>Deliver</small></div>
+          </div>
           <div class="form-grid">
             <label>Item name<input id="item-name" value="Tomato special" maxlength="120"></label>
             <label>Quantity<input id="item-quantity" type="number" min="1" max="50" value="1"></label>
@@ -71,7 +108,7 @@
           <div class="notice" id="workflow-message" role="status" aria-live="polite">Check the API connection to begin.</div>
           <div class="order-summary" id="order-summary" hidden>
             <div><span>ORDER</span><strong id="order-id">—</strong></div>
-            <div><span>STATUS</span><strong class="status-value" id="order-status">—</strong></div>
+            <div><span>STATUS</span><strong class="status-value status-chip" id="order-status">—</strong></div>
             <div><span>TOTAL</span><strong id="order-total">—</strong></div>
             <div><span>RIDER</span><strong id="rider-id">Not assigned</strong></div>
           </div>
@@ -85,13 +122,27 @@
           <div class="panel-heading">
             <div>
               <p class="eyebrow">REAL-TIME VIEW</p>
-              <h2>Order tracking</h2>
+              <h3>Rider tracking</h3>
             </div>
             <span class="stream-state" id="stream-state"><span></span> NOT CONNECTED</span>
           </div>
-          <p class="panel-description">Tracking events arrive over an authenticated Server-Sent Events stream.</p>
+          <p class="panel-description">Authenticated live updates for rider position, order status, and estimated arrival.</p>
+          <div class="tracking-map" id="tracking-map" role="img" aria-label="Schematic delivery route. Rider position appears after assignment.">
+            <div class="map-grid-lines"></div>
+            <svg class="tracking-route" viewBox="0 0 400 190" preserveAspectRatio="none" aria-hidden="true">
+              <path class="street-path" d="M-20 34 C70 34 50 90 145 90 S245 32 330 46 S365 145 430 145"></path>
+              <path class="street-path" d="M48 -15 C48 38 104 45 104 98 S74 148 90 210"></path>
+              <path class="street-path" d="M255 -12 C255 36 300 72 300 104 S268 150 285 208"></path>
+              <path class="route-path" d="M74 136 C120 136 126 70 190 70 S244 124 330 54"></path>
+            </svg>
+            <span class="map-caption">LIVE ROUTE · SCHEMATIC</span>
+            <span class="map-marker map-pickup"><i>R</i><small>Restaurant</small></span>
+            <span class="map-marker map-dropoff"><i>⌂</i><small>Delivery</small></span>
+            <span class="map-marker map-rider" id="map-rider"><i>↗</i></span>
+            <span class="map-location" id="map-location">Waiting for rider assignment</span>
+          </div>
           <div class="tracking-metrics">
-            <div class="metric"><span>ORDER STATUS</span><strong id="tracking-status">Waiting</strong></div>
+            <div class="metric"><span>ORDER STATUS</span><strong id="tracking-status" class="status-chip">Waiting</strong></div>
             <div class="metric"><span>RIDER ETA</span><strong id="tracking-eta">—</strong></div>
           </div>
           <div class="event-list-wrap">
@@ -104,15 +155,15 @@
       </section>
 
       <section class="lower-grid">
-        <article class="panel support-panel">
+        <article class="panel support-panel" id="support">
           <div class="panel-heading">
-            <div>
+            <div class="heading-copy">
               <p class="eyebrow">GROUNDED ANSWERS</p>
-              <h2>Ask order support</h2>
+              <h3>Customer support</h3>
             </div>
-            <span class="tool-badge">ORDER DATA</span>
+            <span class="tool-badge"><span></span> ORDER DATA</span>
           </div>
-          <p class="panel-description">Answers are based on the selected customer's order, not guessed status.</p>
+          <p class="panel-description">Ask about location or delays. Answers are looked up from the selected order—not guessed.</p>
           <label>Question
             <select id="support-question">
               <option>Where is my order?</option>
@@ -127,9 +178,14 @@
           <div class="connect-number">02</div>
           <div>
             <p class="eyebrow">BUILT FOR OPERATIONS</p>
-            <h2>One queue. One rider. One source of truth.</h2>
-            <p class="panel-description">Payment-gated transitions, capacity-safe dispatch, rider freshness checks, and live ETAs are handled by the Tomato API.</p>
-            <a class="text-link" href="https://tomato-api-4mcm.onrender.com/docs" target="_blank" rel="noreferrer">Explore the API <span aria-hidden="true">↗</span></a>
+            <h3>Reliable by design</h3>
+            <p class="panel-description">Dispatch runs asynchronously. Database locks protect assignments and rider capacity—even when workers race.</p>
+            <div class="system-points">
+              <span><i>✓</i> Payment-gated order states</span>
+              <span><i>✓</i> Expiring rider offers</span>
+              <span><i>✓</i> Persistent event history</span>
+            </div>
+            <a class="text-link" href="https://tomato-api-4mcm.onrender.com/docs" target="_blank" rel="noreferrer">Open API documentation <span aria-hidden="true">↗</span></a>
           </div>
         </article>
       </section>
