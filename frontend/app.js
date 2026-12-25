@@ -65,7 +65,7 @@ function applyOrderData(order) {
   $("order-summary").hidden = false;
   $("order-id").textContent = order.id;
   $("order-status").textContent = order.status;
-  $("order-total").textContent = `$${Number(order.total).toFixed(2)}`;
+  $("order-total").textContent = `₹${Number(order.total).toFixed(2)}`;
   $("tracking-status").textContent = order.status;
   if (order.rider_id) $("rider-id").textContent = `${order.rider_id.slice(0, 8)}…`;
   $("dispatch-label").textContent = order.rider_id ? "Rider assigned" : `Order ${order.status.toLowerCase()}`;
@@ -294,11 +294,13 @@ async function checkHealth() {
     pill.classList.remove("offline");
     $("service-label").textContent = "API online";
     $("create-order").disabled = false;
+    setMessage("API connected. Ready to create a demo order.", "success");
   } catch {
     pill.classList.add("offline");
     pill.classList.remove("online");
     $("service-label").textContent = "API waking";
     $("create-order").disabled = true;
+    setMessage("The API is waking up. Try again in a few seconds.");
   }
 }
 
