@@ -5,7 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f6f6f2">
     <title>Tomato Live — Delivery operations</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <link rel="stylesheet" href="/styles.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -16,6 +18,7 @@
       </a>
       <nav class="main-nav" aria-label="Primary navigation">
         <a class="nav-link" href="#overview">Overview</a>
+        <a class="nav-link" href="#operations">Live operations</a>
         <a class="nav-link" href="#dispatch">Dispatch</a>
         <a class="nav-link" href="#track">Tracking</a>
         <a class="nav-link" href="#support">Support</a>
@@ -31,15 +34,15 @@
         <div class="hero-copy">
           <p class="eyebrow">DELIVERY OPERATIONS PLATFORM</p>
           <h1>Every order has<br><span>a next move.</span></h1>
-          <p class="hero-description">One clear view from paid order to doorstep. Explore live dispatch, rider tracking, and customer support powered by real order data.</p>
+          <p class="hero-description">A live operations view of real orders and rider locations, with an isolated demo below to explore the dispatch workflow.</p>
           <div class="hero-actions">
             <button class="button button-primary" id="run-demo">Launch live demo <span aria-hidden="true">→</span></button>
-            <a class="button button-secondary" href="#dispatch">Explore dashboard</a>
+            <a class="button button-secondary" href="#operations">Open live operations</a>
           </div>
-          <p class="hero-note"><span class="hero-note-dot"></span> Demo actors and orders use the evaluation API.</p>
+          <p class="hero-note"><span class="hero-note-dot"></span> Real operational data is private and requires an admin token.</p>
         </div>
         <div class="hero-card" aria-label="Dispatch overview">
-          <div class="hero-card-top"><span>LIVE DISPATCH</span><span class="live-label"><span></span> SYSTEM READY</span></div>
+          <div class="hero-card-top"><span>DEMO ROUTE</span><span class="live-label"><span></span> SIMULATED</span></div>
           <div class="route-visual" id="hero-map">
             <div class="map-street street-one"></div>
             <div class="map-street street-two"></div>
@@ -65,6 +68,107 @@
         <div class="service-stat"><span class="stat-icon">30</span><span><strong>30 sec</strong><small>rider offer window</small></span></div>
         <div class="service-stat"><span class="stat-icon">60</span><span><strong>60 sec</strong><small>rider freshness</small></span></div>
         <div class="service-stat"><span class="stat-icon">SSE</span><span><strong>Live events</strong><small>tracking updates</small></span></div>
+      </section>
+
+      <section class="operations-section" id="operations" aria-labelledby="ops-title">
+        <div class="ops-section-heading">
+          <div>
+            <p class="eyebrow">LIVE OPERATIONS</p>
+            <h2 id="ops-title">Your orders. Your riders. Live.</h2>
+            <p class="ops-intro">This private view loads current records from the delivery API. It never fills gaps with demo or sample data.</p>
+          </div>
+          <div class="ops-toolbar">
+            <span class="ops-status" id="ops-status" data-state="locked"><span></span> ADMIN ACCESS REQUIRED</span>
+            <button class="button button-secondary" id="refresh-ops" disabled>Refresh</button>
+          </div>
+        </div>
+
+        <div class="panel ops-auth" id="ops-auth">
+          <div class="ops-auth-copy">
+            <p class="eyebrow">SECURE CONNECTION</p>
+            <h3>Connect an admin session</h3>
+            <p class="panel-description">Your bearer token stays in this browser tab. Order and rider data is only returned by the admin-protected API. Admin JWTs expire after seven days.</p>
+          </div>
+          <div class="ops-token-form">
+            <label for="ops-token">Admin bearer token
+              <input id="ops-token" type="password" autocomplete="off" placeholder="Paste an admin JWT" maxlength="4096">
+            </label>
+            <button class="button button-primary" id="connect-ops">Connect</button>
+          </div>
+          <div class="ops-message" id="ops-message" role="status" aria-live="polite"></div>
+          <details class="ops-bootstrap">
+            <summary>First-time admin setup or session recovery</summary>
+            <p>Enter the <code>ADMIN_BOOTSTRAP_TOKEN</code> configured in your backend host. It creates the first admin account or restores a seven-day admin session if your JWT expired. The key is sent only to your backend and is never stored by the page.</p>
+            <div class="ops-token-form">
+              <label for="bootstrap-token">Backend admin setup / recovery key
+                <input id="bootstrap-token" type="password" autocomplete="off" placeholder="From backend environment settings" maxlength="4096">
+              </label>
+              <button class="button button-secondary" id="bootstrap-admin">Create or restore session</button>
+            </div>
+          </details>
+        </div>
+
+        <div id="ops-content" hidden>
+          <div class="ops-summary" aria-label="Live operations summary">
+            <article class="ops-stat-card"><span>ACTIVE ORDERS</span><strong id="ops-active-orders">—</strong><small>Not delivered or cancelled</small></article>
+            <article class="ops-stat-card"><span>READY · UNASSIGNED</span><strong id="ops-unassigned">—</strong><small>Waiting for a rider offer</small></article>
+            <article class="ops-stat-card"><span>IN TRANSIT</span><strong id="ops-in-transit">—</strong><small>Picked up by a rider</small></article>
+            <article class="ops-stat-card"><span>ONLINE RIDERS</span><strong id="ops-online-riders">—</strong><small id="ops-rider-total">— total riders</small></article>
+          </div>
+
+          <div class="ops-live-meta">
+            <span id="ops-refresh-time">Waiting for first update</span>
+            <span>Auto-refreshes every 5 seconds while this tab is active</span>
+            <button class="ops-text-button" id="copy-admin-token" type="button">Copy admin token</button>
+            <button class="ops-text-button danger" id="disconnect-ops" type="button">Disconnect</button>
+          </div>
+          <div class="ops-message ops-error" id="ops-live-error" role="status" aria-live="polite" hidden></div>
+
+          <div class="ops-main-grid">
+            <article class="panel ops-map-panel">
+              <div class="ops-panel-heading">
+                <div><p class="eyebrow">CURRENT POSITIONS</p><h3>Riders & delivery locations</h3></div>
+                <button class="ops-text-button" id="fit-ops-map" type="button">Fit all points</button>
+              </div>
+              <div class="ops-map" id="ops-map" role="application" aria-label="Map of actual rider and order coordinates"></div>
+              <div class="ops-legend">
+                <span><i class="legend-rider"></i>Online rider</span>
+                <span><i class="legend-offline"></i>Offline rider</span>
+                <span><i class="legend-order"></i>Delivery location</span>
+              </div>
+              <p class="ops-map-note">Positions are the coordinates most recently stored by the API; offline riders may have stale locations.</p>
+            </article>
+            <article class="panel ops-riders-panel">
+              <div class="ops-panel-heading">
+                <div><p class="eyebrow">FLEET</p><h3>Rider availability</h3></div>
+                <span class="ops-count" id="ops-rider-count">0 riders</span>
+              </div>
+              <div class="ops-rider-list" id="ops-rider-list">
+                <p class="ops-empty">Connect to load rider status.</p>
+              </div>
+            </article>
+          </div>
+
+          <article class="panel ops-orders-panel">
+            <div class="ops-panel-heading ops-orders-heading">
+              <div><p class="eyebrow">ORDER ACTIVITY</p><h3>Recent orders</h3></div>
+              <label class="ops-filter">Filter by status
+                <select id="ops-order-filter">
+                  <option value="ALL">All statuses</option>
+                  <option>PLACED</option><option>ACCEPTED</option><option>READY</option>
+                  <option>PICKED_UP</option><option>DELIVERED</option><option>CANCELLED</option>
+                </select>
+              </label>
+            </div>
+            <div class="ops-table-scroll">
+              <table class="ops-orders-table">
+                <thead><tr><th>ORDER</th><th>PLACED</th><th>ITEMS</th><th>TOTAL</th><th>STATUS</th><th>RIDER</th></tr></thead>
+                <tbody id="ops-order-rows"><tr><td colspan="6" class="ops-empty">Connect to load recent orders.</td></tr></tbody>
+              </table>
+            </div>
+            <p class="ops-table-note" id="ops-order-note">The newest 100 orders are shown. Counts above reflect all records.</p>
+          </article>
+        </div>
       </section>
 
       <div class="section-heading">

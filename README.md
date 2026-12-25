@@ -23,9 +23,10 @@ Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then re
 
 The root [`render.yaml`](./render.yaml) defines a free evaluation-only deployment in Singapore with generated JWT/admin secrets, PostgreSQL, health checks, and the required evaluation hooks. In Render, create a Blueprint from this public repository and review its resources before syncing. This template intentionally sets the test webhook secret and enables actor creation; do not use it for real payments or production traffic. Render's free web service can sleep when idle, and its free PostgreSQL database expires after 30 days. The `render-keep-warm` GitHub Actions workflow pings `/health` every 5 minutes to reduce cold starts. Keeping the service warm continuously can use about 720 of the workspace's 750 monthly free instance-hours, and scheduled jobs can be delayed, so this is not a hard latency guarantee. Upgrade both plans and replace the webhook secret before any durable/public production use. The app automatically adapts Render's `postgres://`/`postgresql://` database URL to the installed psycopg driver.
 
-### Vercel demo frontend
-
+### Vercel frontend
 The static demo UI is in `frontend/`. Import this repository into Vercel with `frontend` as the Root Directory. Configure the server-side environment variables `TOMATO_API_ORIGIN=https://tomato-api-4mcm.onrender.com` and `WEBHOOK_SECRET=whsec_aiopen_r2_test`, then deploy. The demo payment function keeps the webhook secret on the server and only signs payment events for orders owned by the authenticated customer. This mock payment setup is evaluation-only; do not use it as a real payment flow.
+
+The page's **Live operations** section reads actual recent orders, delivery coordinates, rider locations, freshness, and capacity from the admin-only `GET /api/ops/dashboard` endpoint. Connect with an admin JWT; the browser keeps it in `sessionStorage` and polls every five seconds only while the tab is visible. For first-time setup or session recovery, enter the backend's `ADMIN_BOOTSTRAP_TOKEN` in the page. The key creates the first admin through the one-time bootstrap route or mints a fresh seven-day JWT for an existing admin. Copy and store that JWT securely if you need to reconnect after the tab session ends. Treat the backend key as a privileged secret; never put it in Vercel's public frontend environment or source code. OpenStreetMap tiles require a network connection; tables remain available if the map service is unavailable. The separate demo workflow still creates evaluation actors and simulated rider movement, and is explicitly labeled as a demo.
 
 Important environment settings:
 
@@ -36,7 +37,7 @@ Important environment settings:
 | `JWT_SECRET` | Required HS256 bearer token signing key (at least 32 bytes) |
 | `WEBHOOK_SECRET` | Required payment webhook HMAC secret (at least 16 bytes); use `whsec_aiopen_r2_test` only for the evaluation deployment |
 | `ENABLE_EVAL_ACTORS` | Set to `true` only in the evaluation deployment to enable `/api/eval/actors` |
-| `ADMIN_BOOTSTRAP_TOKEN` | One-time secret for the first admin at `/api/auth/bootstrap-admin`; required by Compose |
+| `ADMIN_BOOTSTRAP_TOKEN` | Privileged secret for first-admin bootstrap and admin session recovery; required by Compose |
 | `DISPATCH_RADIUS_KM` | Rider search radius (default 5 km) |
 
 After bootstrapping the first admin, create restaurants and riders through `POST /api/admin/users`. Customers can self-register through `POST /api/auth/register`. Both return a bearer token. Rider registration by an admin requires an initial `latitude` and `longitude`.
@@ -49,6 +50,9 @@ After bootstrapping the first admin, create restaurants and riders through `POST
 - `POST /api/riders/{id}/location` — rider bearer token; updates the rider's current coordinate and last-seen time. A rider with no ping for 60 seconds is excluded from dispatch.
 - `GET /api/riders/{id}/offers` and `POST /api/riders/{id}/offers/{offerId}/accept` — list and accept a rider's live offers. Offers expire after 30 seconds; late acceptance returns `409` and the order is re-queued.
 - `GET /api/orders/{id}` — authorized order details.
+- `POST /api/auth/bootstrap-admin` — first-admin bootstrap guarded by `X-Bootstrap-Token`.
+- `POST /api/auth/admin-session` — returns a fresh admin JWT only when the privileged `X-Bootstrap-Token` matches and an admin already exists.
+- `GET /api/ops/dashboard?limit=100` — admin-only live operational summary, most recent orders, and rider positions/availability. `limit` is bounded from 1 to 200; sensitive delivery coordinates are never exposed by this route to unauthenticated users or non-admin roles.
 - `GET /api/orders/{id}/track` — authenticated Server-Sent Events. Send `Authorization: Bearer <token>` and optionally `Last-Event-ID`; event payloads include status, rider coordinates, and a distance-based ETA when available.
 - `POST /api/support/ask` — customer-only, order-grounded answers to tracking and delay questions. Answers and operations delay classifications use database lookup tools and explicitly report when order data does not establish a cause.
 

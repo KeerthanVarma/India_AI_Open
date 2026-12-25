@@ -9,10 +9,10 @@ from datetime import timedelta
 from decimal import Decimal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -109,6 +109,10 @@ async def worker_loop():
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    for index in Order.__table__.indexes:
+        if index.name == "ix_orders_created_at":
+            index.create(bind=engine, checkfirst=True)
+            break
     worker = asyncio.create_task(worker_loop(), name="dispatch-worker")
     try:
         yield
@@ -219,6 +223,23 @@ def bootstrap_admin(
     admin = new_user("admin")
     db.add(admin)
     db.commit()
+    return {"id": admin.id, "token": issue_token(admin)}
+
+
+@app.post("/api/auth/admin-session")
+def admin_session(
+    x_bootstrap_token: str = Header(alias="X-Bootstrap-Token"),
+    db: Session = Depends(get_db),
+):
+    if not ADMIN_BOOTSTRAP_TOKEN or not hmac.compare_digest(
+        x_bootstrap_token, ADMIN_BOOTSTRAP_TOKEN
+    ):
+        fail(401, "invalid_bootstrap_token", "Admin recovery token is invalid")
+    admin = db.scalar(
+        select(User).where(User.role == "admin").order_by(User.id).limit(1)
+    )
+    if admin is None:
+        fail(404, "admin_not_initialized", "Create the first admin before requesting a session")
     return {"id": admin.id, "token": issue_token(admin)}
 
 
@@ -646,6 +667,113 @@ def ops_delay(
     if not factual_data["found"]:
         fail(404, "order_not_found", "Order was not found")
     return run_tool("classify_delay", {"order": factual_data}, db)
+
+
+@app.get("/api/ops/dashboard")
+def ops_dashboard(
+    limit: int = Query(default=100, ge=1, le=200),
+    _admin: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    now = utcnow()
+    fresh_after = now - timedelta(seconds=RIDER_OFFLINE_SECONDS)
+    active_statuses = ("PLACED", "ACCEPTED", "READY", "PICKED_UP")
+    active_delivery_statuses = ("READY", "PICKED_UP")
+
+    active_orders = db.scalar(
+        select(func.count()).select_from(Order).where(Order.status.in_(active_statuses))
+    ) or 0
+    unassigned_ready = db.scalar(
+        select(func.count())
+        .select_from(Order)
+        .where(Order.status == "READY", Order.rider_id.is_(None))
+    ) or 0
+    in_transit = db.scalar(
+        select(func.count())
+        .select_from(Order)
+        .where(Order.status == "PICKED_UP")
+    ) or 0
+    total_riders = db.scalar(
+        select(func.count()).select_from(User).where(User.role == "rider")
+    ) or 0
+    online_riders = db.scalar(
+        select(func.count())
+        .select_from(User)
+        .where(
+            User.role == "rider",
+            User.available.is_(True),
+            User.last_seen_at >= fresh_after,
+        )
+    ) or 0
+
+    recent_orders = db.scalars(
+        select(Order).order_by(Order.created_at.desc(), Order.id).limit(limit)
+    ).all()
+    recent_riders = db.scalars(
+        select(User)
+        .where(User.role == "rider")
+        .order_by(User.last_seen_at.desc().nullslast(), User.id)
+        .limit(limit)
+    ).all()
+    rider_loads = dict(
+        db.execute(
+            select(Order.rider_id, func.count(Order.id))
+            .where(
+                Order.rider_id.is_not(None),
+                Order.status.in_(active_delivery_statuses),
+            )
+            .group_by(Order.rider_id)
+        ).all()
+    )
+
+    return {
+        "generated_at": now.isoformat() + "Z",
+        "summary": {
+            "active_orders": active_orders,
+            "unassigned_ready": unassigned_ready,
+            "in_transit": in_transit,
+            "online_riders": online_riders,
+            "total_riders": total_riders,
+        },
+        "orders": [
+            {
+                "id": order.id,
+                "status": order.status,
+                "total": float(order.total),
+                "payment_status": order.payment_status,
+                "customer_id": order.customer_id,
+                "restaurant_id": order.restaurant_id,
+                "rider_id": order.rider_id,
+                "items": order.items,
+                "delivery_latitude": float(order.delivery_latitude),
+                "delivery_longitude": float(order.delivery_longitude),
+                "created_at": order.created_at.isoformat() + "Z",
+                "updated_at": order.updated_at.isoformat() + "Z",
+            }
+            for order in recent_orders
+        ],
+        "riders": [
+            {
+                "id": rider.id,
+                "latitude": float(rider.latitude) if rider.latitude is not None else None,
+                "longitude": float(rider.longitude) if rider.longitude is not None else None,
+                "capacity": rider.capacity,
+                "active_orders": rider_loads.get(rider.id, 0),
+                "available": rider.available,
+                "online": (
+                    rider.available
+                    and rider.last_seen_at is not None
+                    and rider.last_seen_at >= fresh_after
+                ),
+                "last_seen_at": (
+                    rider.last_seen_at.isoformat() + "Z"
+                    if rider.last_seen_at is not None
+                    else None
+                ),
+            }
+            for rider in recent_riders
+        ],
+    }
 
 
 @app.post("/api/eval/actors")

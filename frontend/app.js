@@ -2,6 +2,7 @@ const API_PREFIX = "/backend";
 const NEAR = { lat: 23.0, lng: 72.5 };
 const LOCATION_PING_INTERVAL_MS = 5000;
 const RIDER_TRIP_DURATION_MS = 20000;
+const OPS_TOKEN_STORAGE_KEY = "tomato-live-admin-token";
 const $ = (id) => document.getElementById(id);
 
 let actors = null;
@@ -16,6 +17,20 @@ let riderMovementProgress = 0;
 let locationPingInFlight = false;
 let riderLocation = { latitude: NEAR.lat, longitude: NEAR.lng };
 let riderRouteOrigin = { ...riderLocation };
+let opsToken = "";
+let opsPollTimer = null;
+let opsRefreshInFlight = false;
+let opsMap = null;
+let opsMapLayers = null;
+let opsMapMarkers = new Map();
+let opsMapViewSet = false;
+let opsDashboardData = null;
+
+try {
+  opsToken = sessionStorage.getItem(OPS_TOKEN_STORAGE_KEY) || "";
+} catch {
+  // The admin token can still be entered manually if browser storage is disabled.
+}
 
 function updateRiderControls() {
   const assigned = Boolean(activeOrder?.rider_id && rider && riderToken);
@@ -147,7 +162,9 @@ async function api(path, { token, method = "GET", body, signal, extraHeaders = {
     }
   }
   if (!response.ok) {
-    throw new Error(result.error?.message || result.message || `Request failed (${response.status})`);
+    const error = new Error(result.error?.message || result.message || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
   }
   return result;
 }
@@ -540,6 +557,369 @@ async function checkHealth() {
   }
 }
 
+function setOpsStatus(message, state = "locked") {
+  const node = $("ops-status");
+  node.dataset.state = state;
+  node.lastChild.textContent = ` ${message}`;
+}
+
+function setOpsMessage(message, kind = "") {
+  const node = $("ops-message");
+  node.textContent = message;
+  node.className = `ops-message ${kind}`.trim();
+}
+
+function formatOpsDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+function formatCoordinates(latitude, longitude) {
+  if (!Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) {
+    return "Location not recorded";
+  }
+  return `${Number(latitude).toFixed(5)}, ${Number(longitude).toFixed(5)}`;
+}
+
+function makeMapPopup(title, detailLines) {
+  const popup = document.createElement("div");
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  popup.append(heading);
+  for (const line of detailLines) {
+    const detail = document.createElement("div");
+    detail.textContent = line;
+    popup.append(detail);
+  }
+  return popup;
+}
+
+function initializeOpsMap() {
+  if (opsMap) return true;
+  const container = $("ops-map");
+  if (!window.L) {
+    container.textContent = "The live map library did not load. Order and rider tables are still available.";
+    container.classList.add("ops-map-unavailable");
+    return false;
+  }
+  opsMap = window.L.map(container, { scrollWheelZoom: false }).setView([23.0225, 72.5714], 12);
+  window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(opsMap);
+  opsMapLayers = window.L.featureGroup().addTo(opsMap);
+  return true;
+}
+
+function updateOpsMap(data) {
+  if (!initializeOpsMap()) return;
+  opsMapLayers.clearLayers();
+  opsMapMarkers = new Map();
+  const points = [];
+
+  for (const riderInfo of data.riders) {
+    const latitude = Number(riderInfo.latitude);
+    const longitude = Number(riderInfo.longitude);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+    const online = Boolean(riderInfo.online);
+    const marker = window.L.circleMarker([latitude, longitude], {
+      radius: 8,
+      color: "#ffffff",
+      weight: 2,
+      fillColor: online ? "#23814f" : "#89938d",
+      fillOpacity: 1,
+    });
+    marker.bindPopup(makeMapPopup(`Rider ${riderInfo.id.slice(0, 8)}`, [
+      online ? "Online" : "Offline / stale",
+      `Load ${riderInfo.active_orders} / capacity ${riderInfo.capacity}`,
+      formatCoordinates(latitude, longitude),
+      `Last ping: ${formatOpsDate(riderInfo.last_seen_at)}`,
+    ]));
+    marker.addTo(opsMapLayers);
+    opsMapMarkers.set(`rider:${riderInfo.id}`, marker);
+    points.push([latitude, longitude]);
+  }
+
+  for (const order of data.orders) {
+    const latitude = Number(order.delivery_latitude);
+    const longitude = Number(order.delivery_longitude);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+    const marker = window.L.circleMarker([latitude, longitude], {
+      radius: 6,
+      color: "#ffffff",
+      weight: 2,
+      fillColor: "#eb715d",
+      fillOpacity: 1,
+    });
+    marker.bindPopup(makeMapPopup(`Order ${order.id.slice(0, 8)}`, [
+      `Status: ${order.status}`,
+      `Total: ₹${Number(order.total).toFixed(2)}`,
+      order.rider_id ? `Rider: ${order.rider_id.slice(0, 8)}` : "Rider: not assigned",
+      formatCoordinates(latitude, longitude),
+    ]));
+    marker.addTo(opsMapLayers);
+    opsMapMarkers.set(`order:${order.id}`, marker);
+    points.push([latitude, longitude]);
+  }
+
+  if (!opsMapViewSet && points.length) {
+    if (points.length > 1) opsMap.fitBounds(window.L.latLngBounds(points), { padding: [30, 30], maxZoom: 14 });
+    else opsMap.setView(points[0], 14);
+    opsMapViewSet = true;
+  }
+  window.requestAnimationFrame(() => opsMap.invalidateSize());
+}
+
+function updateOpsRiderList(riders) {
+  const list = $("ops-rider-list");
+  list.replaceChildren();
+  $("ops-rider-count").textContent = `${riders.length} ${riders.length === 1 ? "rider" : "riders"}`;
+  if (!riders.length) {
+    const empty = document.createElement("p");
+    empty.className = "ops-empty";
+    empty.textContent = "No rider records found.";
+    list.append(empty);
+    return;
+  }
+
+  for (const riderInfo of riders) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "ops-rider-row";
+    card.title = "Show rider on map";
+    const identity = document.createElement("span");
+    identity.className = "ops-rider-identity";
+    const dot = document.createElement("i");
+    dot.className = riderInfo.online ? "ops-online-dot" : "ops-offline-dot";
+    const name = document.createElement("strong");
+    name.textContent = `Rider ${riderInfo.id.slice(0, 8)}`;
+    identity.append(dot, name);
+    const state = document.createElement("span");
+    state.className = riderInfo.online ? "ops-rider-state online" : "ops-rider-state";
+    state.textContent = riderInfo.online ? "ONLINE" : "OFFLINE";
+    const load = document.createElement("span");
+    load.className = "ops-rider-load";
+    load.textContent = `${riderInfo.active_orders} / ${riderInfo.capacity} active orders`;
+    const location = document.createElement("span");
+    location.className = "ops-rider-location";
+    location.textContent = formatCoordinates(riderInfo.latitude, riderInfo.longitude);
+    card.append(identity, state, load, location);
+    card.addEventListener("click", () => {
+      const marker = opsMapMarkers.get(`rider:${riderInfo.id}`);
+      if (marker && opsMap) {
+        opsMap.setView(marker.getLatLng(), Math.max(opsMap.getZoom(), 14));
+        marker.openPopup();
+      }
+    });
+    list.append(card);
+  }
+}
+
+function renderOpsOrders(orders) {
+  const body = $("ops-order-rows");
+  const selectedStatus = $("ops-order-filter").value;
+  const visibleOrders = selectedStatus === "ALL"
+    ? orders
+    : orders.filter((order) => order.status === selectedStatus);
+  body.replaceChildren();
+
+  if (!visibleOrders.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 6;
+    cell.className = "ops-empty";
+    cell.textContent = selectedStatus === "ALL" ? "No orders found." : `No ${selectedStatus} orders in the latest 100.`;
+    row.append(cell);
+    body.append(row);
+    return;
+  }
+
+  for (const order of visibleOrders) {
+    const row = document.createElement("tr");
+    row.className = "ops-order-row";
+    row.title = "Show delivery location on map";
+    const orderCell = document.createElement("td");
+    const orderId = document.createElement("strong");
+    orderId.textContent = order.id.slice(0, 8);
+    const customerId = document.createElement("small");
+    customerId.textContent = `Customer ${order.customer_id.slice(0, 8)}`;
+    orderCell.append(orderId, customerId);
+    const timeCell = document.createElement("td");
+    timeCell.textContent = formatOpsDate(order.created_at);
+    const itemsCell = document.createElement("td");
+    const items = Array.isArray(order.items) ? order.items : [];
+    itemsCell.textContent = items.map((item) => `${item.quantity} × ${item.name}`).join(", ") || "No item details";
+    const totalCell = document.createElement("td");
+    totalCell.textContent = `₹${Number(order.total).toFixed(2)}`;
+    const statusCell = document.createElement("td");
+    const status = document.createElement("span");
+    status.className = "status-chip";
+    status.dataset.status = order.status;
+    status.textContent = order.status;
+    statusCell.append(status);
+    const riderCell = document.createElement("td");
+    riderCell.textContent = order.rider_id ? order.rider_id.slice(0, 8) : "—";
+    row.append(orderCell, timeCell, itemsCell, totalCell, statusCell, riderCell);
+    row.addEventListener("click", () => {
+      const marker = opsMapMarkers.get(`order:${order.id}`);
+      if (marker && opsMap) {
+        opsMap.setView(marker.getLatLng(), Math.max(opsMap.getZoom(), 14));
+        marker.openPopup();
+      }
+    });
+    body.append(row);
+  }
+}
+
+function renderOpsDashboard(data) {
+  opsDashboardData = data;
+  const { summary, orders, riders } = data;
+  $("ops-active-orders").textContent = summary.active_orders;
+  $("ops-unassigned").textContent = summary.unassigned_ready;
+  $("ops-in-transit").textContent = summary.in_transit;
+  $("ops-online-riders").textContent = summary.online_riders;
+  $("ops-rider-total").textContent = `${summary.total_riders} total riders`;
+  $("ops-refresh-time").textContent = `Updated ${formatOpsDate(data.generated_at)} · ${summary.active_orders} active orders`;
+  $("ops-order-note").textContent = `Showing ${orders.length} newest orders. Active-order and fleet counts cover the full service.`;
+  updateOpsMap(data);
+  updateOpsRiderList(riders);
+  renderOpsOrders(orders);
+}
+
+function startOpsPolling() {
+  if (opsPollTimer !== null) clearInterval(opsPollTimer);
+  opsPollTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible") void refreshOps();
+  }, 5000);
+}
+
+function clearOpsDisplay() {
+  $("ops-active-orders").textContent = "—";
+  $("ops-unassigned").textContent = "—";
+  $("ops-in-transit").textContent = "—";
+  $("ops-online-riders").textContent = "—";
+  $("ops-rider-total").textContent = "— total riders";
+  $("ops-refresh-time").textContent = "Waiting for first update";
+  $("ops-rider-count").textContent = "0 riders";
+  $("ops-rider-list").replaceChildren();
+  $("ops-order-rows").replaceChildren();
+  if (opsMapLayers) opsMapLayers.clearLayers();
+  opsMapMarkers = new Map();
+  opsDashboardData = null;
+}
+
+async function refreshOps() {
+  if (!opsToken || opsRefreshInFlight) return;
+  opsRefreshInFlight = true;
+  $("refresh-ops").disabled = true;
+  try {
+    const data = await api("/api/ops/dashboard?limit=100", { token: opsToken });
+    renderOpsDashboard(data);
+    $("ops-live-error").hidden = true;
+    setOpsStatus("LIVE · AUTO-REFRESH ON", "live");
+  } catch (error) {
+    $("ops-live-error").hidden = false;
+    $("ops-live-error").textContent = `Live data could not be refreshed: ${error.message}`;
+    if (error.status === 401 || error.status === 403) {
+      opsToken = "";
+      try { sessionStorage.removeItem(OPS_TOKEN_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
+      if (opsPollTimer !== null) clearInterval(opsPollTimer);
+      opsPollTimer = null;
+      $("ops-content").hidden = true;
+      $("ops-auth").hidden = false;
+      clearOpsDisplay();
+      setOpsStatus("ADMIN TOKEN REJECTED", "error");
+    } else {
+      setOpsStatus("DATA MAY BE STALE", "warning");
+    }
+  } finally {
+    opsRefreshInFlight = false;
+    $("refresh-ops").disabled = !opsToken;
+  }
+}
+
+async function connectOps(token) {
+  const button = $("connect-ops");
+  button.disabled = true;
+  setOpsMessage("Verifying admin access…");
+  setOpsStatus("CONNECTING", "loading");
+  try {
+    const data = await api("/api/ops/dashboard?limit=100", { token });
+    opsToken = token;
+    let storageWarning = "";
+    try {
+      sessionStorage.setItem(OPS_TOKEN_STORAGE_KEY, token);
+    } catch {
+      storageWarning = " Browser session storage is unavailable; keep this tab open.";
+    }
+    $("ops-auth").hidden = true;
+    $("ops-content").hidden = false;
+    $("refresh-ops").disabled = false;
+    $("ops-live-error").hidden = true;
+    renderOpsDashboard(data);
+    setOpsStatus("LIVE · AUTO-REFRESH ON", "live");
+    setOpsMessage(`Connected to live API data.${storageWarning}`, storageWarning ? "warning" : "success");
+    startOpsPolling();
+  } catch (error) {
+    setOpsStatus(error.status === 401 || error.status === 403 ? "ACCESS DENIED" : "API UNAVAILABLE", "error");
+    setOpsMessage(error.message, "error");
+    throw error;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function disconnectOps() {
+  opsToken = "";
+  if (opsPollTimer !== null) clearInterval(opsPollTimer);
+  opsPollTimer = null;
+  try { sessionStorage.removeItem(OPS_TOKEN_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
+  $("ops-content").hidden = true;
+  $("ops-auth").hidden = false;
+  $("ops-token").value = "";
+  $("ops-live-error").hidden = true;
+  clearOpsDisplay();
+  setOpsStatus("ADMIN ACCESS REQUIRED", "locked");
+  setOpsMessage("Disconnected. Live operational data is no longer shown.");
+}
+
+async function bootstrapOpsAdmin() {
+  const bootstrapToken = $("bootstrap-token").value.trim();
+  if (!bootstrapToken) {
+    setOpsMessage("Enter the one-time backend bootstrap token.", "error");
+    return;
+  }
+  const button = $("bootstrap-admin");
+  button.disabled = true;
+  setOpsMessage("Verifying admin setup / recovery key…");
+  try {
+    const options = {
+      method: "POST",
+      extraHeaders: { "X-Bootstrap-Token": bootstrapToken },
+    };
+    let result;
+    try {
+      result = await api("/api/auth/admin-session", options);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      result = await api("/api/auth/bootstrap-admin", options);
+    }
+    $("bootstrap-token").value = "";
+    $("ops-token").value = "";
+    await connectOps(result.token);
+    $("ops-token").value = result.token;
+    const notice = $("ops-live-error");
+    notice.className = "ops-message success";
+    notice.textContent = "Admin session ready. Copy and store the seven-day token securely, or use the backend recovery key later.";
+    notice.hidden = false;
+  } catch (error) {
+    setOpsMessage(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 $("run-demo").addEventListener("click", runDemo);
 $("create-order").addEventListener("click", runDemo);
 $("pickup-order").addEventListener("click", markPickedUp);
@@ -555,5 +935,34 @@ $("copy-token").addEventListener("click", async () => {
     setMessage("Clipboard access was blocked by the browser.", "error");
   }
 });
+$("connect-ops").addEventListener("click", () => {
+  const token = $("ops-token").value.trim();
+  if (!token) {
+    setOpsMessage("Paste an admin bearer token to connect.", "error");
+    return;
+  }
+  void connectOps(token).catch(() => {});
+});
+$("bootstrap-admin").addEventListener("click", bootstrapOpsAdmin);
+$("refresh-ops").addEventListener("click", () => void refreshOps());
+$("disconnect-ops").addEventListener("click", disconnectOps);
+$("ops-order-filter").addEventListener("change", () => {
+  if (opsDashboardData) renderOpsOrders(opsDashboardData.orders);
+});
+$("fit-ops-map").addEventListener("click", () => {
+  if (!opsMap || !opsMapLayers.getLayers().length) return;
+  opsMap.fitBounds(opsMapLayers.getBounds(), { padding: [30, 30], maxZoom: 14 });
+});
+$("copy-admin-token").addEventListener("click", async () => {
+  if (!opsToken) return;
+  try {
+    await navigator.clipboard.writeText(opsToken);
+    setOpsMessage("Admin token copied. Store it securely; anyone with it can view operational data.", "success");
+  } catch {
+    $("ops-live-error").hidden = false;
+    $("ops-live-error").textContent = "Clipboard access was blocked. Re-enter your token after this tab closes.";
+  }
+});
 
 void checkHealth();
+if (opsToken) void connectOps(opsToken).catch(() => {});
