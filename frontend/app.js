@@ -46,8 +46,25 @@ async function api(path, { token, method = "GET", body, signal, extraHeaders = {
   return result;
 }
 
-function pause(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    if (!signal) {
+      setTimeout(resolve, ms);
+      return;
+    }
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+
+    const finish = () => {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timeout = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }
 
 function recordEvent(message) {
@@ -88,43 +105,83 @@ function applyTrackingEvent(event) {
 
 async function startTracking(orderId, token) {
   if (eventController) eventController.abort();
-  eventController = new AbortController();
+  const controller = new AbortController();
+  eventController = controller;
   $("stream-state").classList.remove("connected");
   $("stream-state").innerHTML = "<span></span> CONNECTING";
-  try {
-    const response = await fetch(`${API_PREFIX}/api/orders/${encodeURIComponent(orderId)}/track`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: eventController.signal,
-    });
-    if (!response.ok || !response.body) {
-      throw new Error(`Tracking stream failed (${response.status})`);
-    }
-    $("stream-state").classList.add("connected");
-    $("stream-state").innerHTML = "<span></span> LIVE STREAM";
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (!eventController.signal.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split("\n\n");
-      buffer = chunks.pop() || "";
-      for (const chunk of chunks) {
-        const data = chunk.split("\n").find((line) => line.startsWith("data: "));
-        if (!data) continue;
-        try {
-          applyTrackingEvent(JSON.parse(data.slice(6)));
-        } catch (error) {
-          recordEvent(`Could not parse tracking event: ${error.message}`);
+  let lastEventId = "";
+  let retryDelay = 500;
+  let interrupted = false;
+
+  while (!controller.signal.aborted) {
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      if (lastEventId) headers["Last-Event-ID"] = lastEventId;
+      const response = await fetch(`${API_PREFIX}/api/orders/${encodeURIComponent(orderId)}/track`, {
+        headers,
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        const error = new Error(`Tracking stream failed (${response.status})`);
+        if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+          $("stream-state").classList.remove("connected");
+          $("stream-state").innerHTML = "<span></span> STREAM INTERRUPTED";
+          recordEvent(error.message);
+          return;
+        }
+        throw error;
+      }
+
+      $("stream-state").classList.add("connected");
+      $("stream-state").innerHTML = "<span></span> LIVE STREAM";
+      if (interrupted) recordEvent("Tracking stream reconnected.");
+      interrupted = false;
+      retryDelay = 500;
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let frameId = null;
+      let frameData = [];
+      while (!controller.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("Tracking stream closed unexpectedly.");
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const rawLine of lines) {
+          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+          if (line === "") {
+            if (frameData.length) {
+              try {
+                applyTrackingEvent(JSON.parse(frameData.join("\n")));
+                if (frameId !== null) lastEventId = frameId;
+              } catch (error) {
+                recordEvent(`Could not parse tracking event: ${error.message}`);
+              }
+            }
+            frameId = null;
+            frameData = [];
+            continue;
+          }
+          if (line.startsWith(":")) continue;
+
+          const separator = line.indexOf(":");
+          const field = separator === -1 ? line : line.slice(0, separator);
+          let fieldValue = separator === -1 ? "" : line.slice(separator + 1);
+          if (fieldValue.startsWith(" ")) fieldValue = fieldValue.slice(1);
+          if (field === "id" && !fieldValue.includes("\0")) frameId = fieldValue;
+          if (field === "data") frameData.push(fieldValue);
         }
       }
-    }
-  } catch (error) {
-    if (error.name !== "AbortError") {
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (!interrupted) recordEvent(`Tracking stream interrupted: ${error.message}`);
+      interrupted = true;
       $("stream-state").classList.remove("connected");
-      $("stream-state").innerHTML = "<span></span> STREAM INTERRUPTED";
-      recordEvent(error.message);
+      $("stream-state").innerHTML = "<span></span> RECONNECTING";
+      await pause(retryDelay, controller.signal);
+      retryDelay = Math.min(retryDelay * 2, 5000);
     }
   }
 }

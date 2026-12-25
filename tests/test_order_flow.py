@@ -2,6 +2,9 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import timedelta
+from decimal import Decimal
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -9,7 +12,7 @@ from sqlalchemy import select
 from app.dispatch import _dispatch_one
 from app.main import app
 from app.db import SessionLocal
-from app.models import DispatchJob, Offer, User, utcnow
+from app.models import DispatchJob, Offer, Order, User, utcnow
 
 
 def test_payment_gated_idempotent_order_dispatch_and_acceptance():
@@ -140,6 +143,81 @@ def test_validation_errors_use_the_shared_error_shape():
         response = client.post("/api/eval/actors", json={"riders": -1})
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_dispatch_skips_stale_riders_until_they_ping_again():
+    with TestClient(app) as client:
+        actors = client.post(
+            "/api/eval/actors",
+            json={
+                "riders": 2,
+                "restaurants": 1,
+                "customers": 1,
+                "near": {"lat": 23.0, "lng": 72.5},
+                "rider_capacity": 1,
+            },
+        ).json()
+        stale_rider = actors["riders"][0]
+        restaurant = actors["restaurants"][0]
+        customer = actors["customers"][0]
+        order_id = str(uuid4())
+
+        with SessionLocal() as db:
+            for rider in db.scalars(select(User).where(User.role == "rider")):
+                rider.available = False
+            stale_record = db.get(User, stale_rider["id"])
+            assert stale_record is not None
+            stale_record.available = True
+            stale_record.last_seen_at = utcnow() - timedelta(seconds=61)
+            for job in db.scalars(select(DispatchJob)):
+                job.state = "DONE"
+            order = Order(
+                id=order_id,
+                customer_id=customer["id"],
+                restaurant_id=restaurant["id"],
+                status="READY",
+                total=Decimal("10.00"),
+                items=[],
+                delivery_latitude=23.0,
+                delivery_longitude=72.5,
+                payment_status="SUCCEEDED",
+            )
+            db.add(order)
+            db.add(DispatchJob(order_id=order_id, available_at=utcnow(), state="QUEUED"))
+            db.commit()
+            _dispatch_one(db)
+            offer = db.scalar(
+                select(Offer).where(
+                    Offer.order_id == order_id,
+                    Offer.status == "OFFERED",
+                    Offer.expires_at > utcnow(),
+                )
+            )
+            assert offer is None
+
+        location_response = client.post(
+            f"/api/riders/{stale_rider['id']}/location",
+            headers={"Authorization": f"Bearer {stale_rider['token']}"},
+            json={"latitude": 23.0, "longitude": 72.5},
+        )
+        assert location_response.status_code == 200
+
+        with SessionLocal() as db:
+            job = db.get(DispatchJob, order_id)
+            assert job is not None
+            job.available_at = utcnow()
+            job.state = "QUEUED"
+            db.commit()
+            _dispatch_one(db)
+            offer = db.scalar(
+                select(Offer).where(
+                    Offer.order_id == order_id,
+                    Offer.status == "OFFERED",
+                    Offer.expires_at > utcnow(),
+                )
+            )
+            assert offer is not None
+            assert offer.rider_id == stale_rider["id"]
 
 
 def test_expired_offer_is_rejected_and_reoffered_to_another_rider():

@@ -59,6 +59,8 @@ Changing an order to `READY` writes a dispatch job in the same transaction. A se
 
 Rider pings overwrite the current coordinate, geohash cell, and freshness timestamp on the rider row rather than accumulating a location-history row per ping. An index on the geohash cell narrows the indexed search to cells covering the coordinate bounding box; dispatch then ranks the remaining fresh riders by Haversine distance. The queue is persisted in the same database, so no separate broker is required for this single-service deployment.
 
+The browser tracking client reconnects after a dropped stream and resumes from the last received event ID. The Render Free web service can spin down while idle, so it cannot guarantee the brief's seconds-level dispatch latency after inactivity; use an always-on plan for that SLA.
+
 For production, run against PostgreSQL and use a strong `JWT_SECRET`, `WEBHOOK_SECRET`, and `ADMIN_BOOTSTRAP_TOKEN`. Multiple service processes can safely share the queue through database row locking. The worker is intentionally in the application lifecycle for a single deployable; the queue can later be moved to Redis Streams without changing the order HTTP contract.
 
 ## Test
