@@ -9,6 +9,7 @@ py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 $env:JWT_SECRET = "use-a-long-random-secret"
+$env:WEBHOOK_SECRET = "local-test-webhook-secret"
 $env:ENABLE_EVAL_ACTORS = "true"
 uvicorn app.main:app --reload
 ```
@@ -16,7 +17,7 @@ uvicorn app.main:app --reload
 SQLite is the local default. For deployment, set `DATABASE_URL` to a PostgreSQL connection string such as `postgresql+psycopg://user:password@host:5432/tomato`; do not use SQLite for multiple service processes. Tables are created at startup.
 
 For a local PostgreSQL-backed deployment, set the secrets in `.env` and run `docker compose up --build`; the app is exposed on port 8000. The compose file includes development-only database credentials—replace them and set strong secrets before any public deployment.
-Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then replace the sample database password, JWT secret, and admin bootstrap token. `JWT_SECRET` must be at least 32 bytes; the app refuses to start without it. Compose requires the database password and bootstrap token rather than silently using unsafe defaults. The container runs as a non-root user, and `/health` checks database readiness.
+Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then replace the sample database password, JWT secret, webhook secret, and admin bootstrap token. `JWT_SECRET` must be at least 32 bytes and `WEBHOOK_SECRET` at least 16 bytes; the app refuses to start without either. Compose requires these secrets rather than silently using unsafe defaults. The container runs as a non-root user, and `/health` checks database readiness.
 
 ### Render evaluation deployment
 
@@ -33,7 +34,7 @@ Important environment settings:
 | `DATABASE_URL` | SQLAlchemy database URL |
 | `POSTGRES_PASSWORD` | Compose PostgreSQL password; use alphanumeric characters so it is safe in the connection URL |
 | `JWT_SECRET` | Required HS256 bearer token signing key (at least 32 bytes) |
-| `WEBHOOK_SECRET` | Payment webhook HMAC secret; use `whsec_aiopen_r2_test` for the evaluation deployment |
+| `WEBHOOK_SECRET` | Required payment webhook HMAC secret (at least 16 bytes); use `whsec_aiopen_r2_test` only for the evaluation deployment |
 | `ENABLE_EVAL_ACTORS` | Set to `true` only in the evaluation deployment to enable `/api/eval/actors` |
 | `ADMIN_BOOTSTRAP_TOKEN` | One-time secret for the first admin at `/api/auth/bootstrap-admin`; required by Compose |
 | `DISPATCH_RADIUS_KM` | Rider search radius (default 5 km) |
@@ -60,6 +61,8 @@ Changing an order to `READY` writes a dispatch job in the same transaction. A se
 Rider pings overwrite the current coordinate, geohash cell, and freshness timestamp on the rider row rather than accumulating a location-history row per ping. An index on the geohash cell narrows the indexed search to cells covering the coordinate bounding box; dispatch then ranks the remaining fresh riders by Haversine distance. The queue is persisted in the same database, so no separate broker is required for this single-service deployment.
 
 The browser tracking client reconnects after a dropped stream and resumes from the last received event ID. The scheduled keep-warm ping reduces Render Free cold starts, but schedule delays and the Free plan's resource limits mean it cannot guarantee the brief's seconds-level dispatch latency; use an always-on plan for a hard SLA.
+
+The browser demo uses a route simulator: after a rider marks an order picked up, it sends a location ping every five seconds along the configured route and enables delivery completion once the simulated trip ends. The map is deliberately labeled schematic, and the ETA is a straight-line distance estimate—not street routing or live traffic. The demo payment endpoint and evaluation actor endpoint are for testing only. A production launch still needs a real payment provider, a rider app with user-consented device GPS, an approved mapping/routing provider, durable always-on hosting/database capacity, and operational monitoring. The evaluation Render blueprint intentionally uses a public test webhook secret, enables unauthenticated test-actor creation, and provisions expiring Free database resources; it is not production-safe.
 
 For production, run against PostgreSQL and use a strong `JWT_SECRET`, `WEBHOOK_SECRET`, and `ADMIN_BOOTSTRAP_TOKEN`. Multiple service processes can safely share the queue through database row locking. The worker is intentionally in the application lifecycle for a single deployable; the queue can later be moved to Redis Streams without changing the order HTTP contract.
 

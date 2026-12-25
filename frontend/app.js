@@ -1,5 +1,7 @@
 const API_PREFIX = "/backend";
 const NEAR = { lat: 23.0, lng: 72.5 };
+const LOCATION_PING_INTERVAL_MS = 5000;
+const RIDER_TRIP_DURATION_MS = 20000;
 const $ = (id) => document.getElementById(id);
 
 let actors = null;
@@ -8,8 +10,38 @@ let rider = null;
 let riderToken = null;
 let eventController = null;
 let eventTotal = 0;
+let riderMovementTimer = null;
+let riderMovementStartedAt = null;
+let riderMovementProgress = 0;
+let locationPingInFlight = false;
+let riderLocation = { ...NEAR };
+let riderRouteOrigin = { ...NEAR };
+
+function updateRiderControls() {
+  const assigned = Boolean(activeOrder?.rider_id && rider && riderToken);
+  const status = activeOrder?.status;
+  $("pickup-order").disabled = !(assigned && status === "READY");
+  $("move-rider").disabled = !(assigned && status === "PICKED_UP") || riderMovementProgress >= 1;
+  $("complete-delivery").disabled = !(
+    assigned &&
+    status === "PICKED_UP" &&
+    riderMovementProgress >= 1
+  );
+
+  if (riderMovementProgress >= 1) {
+    $("move-rider").textContent = "Route complete";
+  } else if (riderMovementTimer !== null) {
+    $("move-rider").textContent = "Pause rider movement";
+  } else if (riderMovementProgress > 0) {
+    $("move-rider").textContent = "Resume rider movement";
+  } else {
+    $("move-rider").textContent = "Start rider movement";
+  }
+}
 
 function updateOrderStatus(status) {
+  if (activeOrder) activeOrder.status = status;
+  if (status === "DELIVERED" || status === "CANCELLED") stopRiderMovement();
   for (const id of ["order-status", "tracking-status"]) {
     const node = $(id);
     node.textContent = status;
@@ -28,19 +60,23 @@ function updateOrderStatus(status) {
     stage.classList.toggle("complete", currentIndex !== undefined && index < currentIndex);
     stage.classList.toggle("active", currentIndex !== undefined && index === currentIndex);
   });
+  updateRiderControls();
+  setBusy(false);
 }
 
 function updateRiderPosition(location) {
   const latitude = Number(location.latitude);
   const longitude = Number(location.longitude);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+  riderLocation = { latitude, longitude };
 
+  const origin = riderRouteOrigin;
   const deliveryLatitude = activeOrder?.latitude ?? NEAR.lat;
   const deliveryLongitude = activeOrder?.longitude ?? NEAR.lng;
-  const latitudeSpan = Math.max(Math.abs(deliveryLatitude - NEAR.lat), 0.001);
-  const longitudeSpan = Math.max(Math.abs(deliveryLongitude - NEAR.lng), 0.001);
-  const x = Math.max(12, Math.min(88, 14 + ((longitude - (NEAR.lng - longitudeSpan * 0.2)) / (longitudeSpan * 1.4)) * 72));
-  const y = Math.max(12, Math.min(88, 86 - ((latitude - (NEAR.lat - latitudeSpan * 0.2)) / (latitudeSpan * 1.4)) * 72));
+  const latitudeSpan = Math.max(Math.abs(deliveryLatitude - origin.latitude), 0.001);
+  const longitudeSpan = Math.max(Math.abs(deliveryLongitude - origin.longitude), 0.001);
+  const x = Math.max(12, Math.min(88, 14 + ((longitude - (origin.longitude - longitudeSpan * 0.2)) / (longitudeSpan * 1.4)) * 72));
+  const y = Math.max(12, Math.min(88, 86 - ((latitude - (origin.latitude - latitudeSpan * 0.2)) / (latitudeSpan * 1.4)) * 72));
   const marker = $("map-rider");
   marker.style.left = `${x}%`;
   marker.style.top = `${y}%`;
@@ -53,6 +89,7 @@ function updateRiderPosition(location) {
 }
 
 function resetTrackingView() {
+  stopRiderMovement(true);
   eventTotal = 0;
   const eventList = $("event-list");
   eventList.replaceChildren();
@@ -72,6 +109,7 @@ function resetTrackingView() {
   $("hero-rider-marker").style.removeProperty("top");
   $("support-answer").textContent = "Create a demo order to ask about it.";
   $("support-answer").classList.remove("has-answer");
+  updateRiderControls();
 }
 
 function setMessage(message, kind = "") {
@@ -81,8 +119,10 @@ function setMessage(message, kind = "") {
 }
 
 function setBusy(busy) {
-  $("run-demo").disabled = busy;
-  $("create-order").disabled = busy || !actors;
+  const orderInProgress =
+    activeOrder && !["DELIVERED", "CANCELLED"].includes(activeOrder.status);
+  $("run-demo").disabled = busy || orderInProgress;
+  $("create-order").disabled = busy || !actors || orderInProgress;
 }
 
 async function api(path, { token, method = "GET", body, signal, extraHeaders = {} } = {}) {
@@ -144,19 +184,28 @@ function recordEvent(message) {
 }
 
 function applyOrderData(order) {
+  if (activeOrder?.id === order.id) activeOrder = { ...activeOrder, ...order };
   $("order-summary").hidden = false;
   $("order-id").textContent = order.id;
   updateOrderStatus(order.status);
   $("order-total").textContent = `₹${Number(order.total).toFixed(2)}`;
   if (order.rider_id) $("rider-id").textContent = `${order.rider_id.slice(0, 8)}…`;
   $("dispatch-label").textContent = order.rider_id ? "Rider assigned" : `Order ${order.status.toLowerCase()}`;
+  updateRiderControls();
 }
 
 function applyTrackingEvent(event) {
   if (event.status) updateOrderStatus(event.status);
   if (event.rider) {
-    $("dispatch-label").textContent = `Rider ${event.rider.id.slice(0, 8)}… is moving`;
+    if (activeOrder) activeOrder.rider_id = event.rider.id;
+    const riderActivity = activeOrder?.status === "PICKED_UP"
+      ? "is en route"
+      : activeOrder?.status === "DELIVERED"
+        ? "has delivered"
+        : "is assigned";
+    $("dispatch-label").textContent = `Rider ${event.rider.id.slice(0, 8)}… ${riderActivity}`;
     updateRiderPosition(event.rider);
+    updateRiderControls();
   }
   if (event.eta_minutes !== undefined) {
     $("tracking-eta").textContent = `${event.eta_minutes} min`;
@@ -256,6 +305,8 @@ async function makeDemoOrder() {
     });
     rider = actors.riders[0];
     riderToken = rider.token;
+    riderLocation = { ...NEAR };
+    riderRouteOrigin = { ...NEAR };
     setMessage("Test actors are ready. Creating your order…", "success");
   }
 
@@ -280,13 +331,13 @@ async function makeDemoOrder() {
       delivery_address: { lat: latitude, lng: longitude },
     },
   });
+  riderRouteOrigin = { ...riderLocation };
   activeOrder = { ...order, latitude, longitude };
   resetTrackingView();
   applyOrderData(order);
   $("ask-support").disabled = false;
   $("copy-token").disabled = false;
-  $("move-rider").disabled = true;
-  $("complete-delivery").disabled = true;
+  updateRiderControls();
   void startTracking(order.id, actors.customers[0].token);
 
   setMessage("Payment is being confirmed by the server-side mock provider…");
@@ -321,9 +372,9 @@ async function makeDemoOrder() {
         token: rider.token,
         body: {},
       });
+      activeOrder.rider_id = accepted.rider_id;
       $("rider-id").textContent = `${accepted.rider_id.slice(0, 8)}…`;
-      $("move-rider").disabled = false;
-      $("complete-delivery").disabled = false;
+      updateRiderControls();
       setMessage("Rider accepted the offer. Live tracking is connected.", "success");
       return;
     }
@@ -346,38 +397,106 @@ async function runDemo() {
 }
 
 async function sendRiderPing() {
-  if (!activeOrder || !rider || !riderToken) return;
-  $("move-rider").disabled = true;
+  if (!activeOrder || !rider || !riderToken || activeOrder.status !== "PICKED_UP") return;
+  if (riderMovementTimer !== null) {
+    stopRiderMovement();
+    updateRiderControls();
+    setMessage("Rider movement paused. Resume to continue sending location pings.");
+    return;
+  }
+  if (riderMovementProgress >= 1) return;
+
+  riderMovementStartedAt =
+    Date.now() - riderMovementProgress * RIDER_TRIP_DURATION_MS;
+  riderMovementTimer = setInterval(
+    () => void postRiderLocation(),
+    LOCATION_PING_INTERVAL_MS,
+  );
+  updateRiderControls();
+  setMessage("Rider route started. Location pings are sent every 5 seconds.", "success");
+  await postRiderLocation();
+}
+
+function stopRiderMovement(resetProgress = false) {
+  if (riderMovementTimer !== null) clearInterval(riderMovementTimer);
+  riderMovementTimer = null;
+  riderMovementStartedAt = null;
+  if (resetProgress) riderMovementProgress = 0;
+}
+
+async function postRiderLocation() {
+  if (!activeOrder || !rider || !riderToken || riderMovementStartedAt === null || locationPingInFlight) return;
+  const orderId = activeOrder.id;
+  const progress = Math.min(
+    1,
+    Math.max(0, (Date.now() - riderMovementStartedAt) / RIDER_TRIP_DURATION_MS),
+  );
+  const origin = { ...riderRouteOrigin };
+  const latitude = origin.latitude + (activeOrder.latitude - origin.latitude) * progress;
+  const longitude = origin.longitude + (activeOrder.longitude - origin.longitude) * progress;
+  locationPingInFlight = true;
   try {
     await api(`/api/riders/${rider.id}/location`, {
       method: "POST",
       token: riderToken,
-      body: { latitude: activeOrder.latitude, longitude: activeOrder.longitude },
+      body: { latitude, longitude },
     });
-    setMessage("Rider location ping sent. The tracking stream will update the ETA.", "success");
+    if (activeOrder?.id !== orderId) return;
+    riderLocation = { latitude, longitude };
+    riderMovementProgress = progress;
+    if (progress >= 1) {
+      stopRiderMovement();
+      setMessage("Rider reached the delivery location. Complete the delivery to finish.", "success");
+    }
+    updateRiderControls();
   } catch (error) {
+    if (activeOrder?.id !== orderId) return;
+    stopRiderMovement();
+    updateRiderControls();
     setMessage(error.message, "error");
   } finally {
-    $("move-rider").disabled = false;
+    locationPingInFlight = false;
+  }
+}
+
+async function markPickedUp() {
+  if (!activeOrder || !riderToken || activeOrder.status !== "READY") return;
+  $("pickup-order").disabled = true;
+  try {
+    const updated = await api(`/api/orders/${activeOrder.id}/status`, {
+      method: "POST",
+      token: riderToken,
+      body: { status: "PICKED_UP" },
+    });
+    riderMovementProgress = 0;
+    applyOrderData(updated);
+    setMessage("Order picked up. Start rider movement to send GPS updates.", "success");
+  } catch (error) {
+    setMessage(error.message, "error");
+    updateRiderControls();
   }
 }
 
 async function completeDelivery() {
-  if (!activeOrder || !rider || !riderToken) return;
+  if (
+    !activeOrder ||
+    !rider ||
+    !riderToken ||
+    activeOrder.status !== "PICKED_UP" ||
+    riderMovementProgress < 1
+  ) return;
   $("complete-delivery").disabled = true;
   try {
-    for (const status of ["PICKED_UP", "DELIVERED"]) {
-      const updated = await api(`/api/orders/${activeOrder.id}/status`, {
-        method: "POST",
-        token: riderToken,
-        body: { status },
-      });
-      applyOrderData(updated);
-    }
+    const updated = await api(`/api/orders/${activeOrder.id}/status`, {
+      method: "POST",
+      token: riderToken,
+      body: { status: "DELIVERED" },
+    });
+    applyOrderData(updated);
     setMessage("Delivery completed.", "success");
   } catch (error) {
     setMessage(error.message, "error");
-    $("complete-delivery").disabled = false;
+    updateRiderControls();
   }
 }
 
@@ -408,12 +527,13 @@ async function checkHealth() {
     pill.classList.add("online");
     pill.classList.remove("offline");
     $("service-label").textContent = "API online";
-    $("create-order").disabled = false;
+    setBusy(false);
     setMessage("API connected. Ready to create a demo order.", "success");
   } catch {
     pill.classList.add("offline");
     pill.classList.remove("online");
     $("service-label").textContent = "API waking";
+    $("run-demo").disabled = true;
     $("create-order").disabled = true;
     setMessage("The API is waking up. Try again in a few seconds.");
   }
@@ -421,6 +541,7 @@ async function checkHealth() {
 
 $("run-demo").addEventListener("click", runDemo);
 $("create-order").addEventListener("click", runDemo);
+$("pickup-order").addEventListener("click", markPickedUp);
 $("move-rider").addEventListener("click", sendRiderPing);
 $("complete-delivery").addEventListener("click", completeDelivery);
 $("ask-support").addEventListener("click", askSupport);

@@ -105,6 +105,7 @@ input, select { width: 100%; min-height: 39px; padding: 0 10px; border: 1px soli
 input:focus, select:focus { border-color: #8abda1; outline: 0; }
 .full-width { grid-column: 1 / -1; }
 .order-panel .button-row { margin-top: 17px; }
+.location-note { margin: 9px 0 0; color: #89958b; font-size: 9px; line-height: 1.5; }
 .notice { min-height: 37px; margin-top: 14px; padding: 10px 11px; border-radius: 6px; color: #69766d; background: #f6f8f4; font-size: 11px; line-height: 1.5; }
 .notice.error { color: #a33c31; background: #fff1ee; }
 .notice.success { color: #1b6948; background: #edf7ef; }
@@ -411,6 +412,7 @@ footer { padding-top: 22px; color: #8b978e; font-size: 9px; }
   .form-grid { gap: 10px 8px; }
   input, select { padding: 0 8px; font-size: 10px; }
   .order-panel .button-row .button { flex: 1 1 auto; padding: 0 9px; font-size: 9px; }
+  .location-note { font-size: 8px; }
   .tracking-map { height: 190px; }
   .map-location { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .connect-panel { gap: 11px; }

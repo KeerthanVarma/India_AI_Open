@@ -26,6 +26,27 @@ def test_jwt_secret_must_be_configured(secret):
     assert "JWT_SECRET must be set to at least 32 bytes" in result.stderr
 
 
+@pytest.mark.parametrize("secret", [None, "too-short"])
+def test_webhook_secret_must_be_configured(secret):
+    env = os.environ.copy()
+    env["JWT_SECRET"] = "local-test-secret-not-for-deployment"
+    if secret is None:
+        env.pop("WEBHOOK_SECRET", None)
+    else:
+        env["WEBHOOK_SECRET"] = secret
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import app.config"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "WEBHOOK_SECRET must be set to at least 16 bytes" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("database_url", "expected_url"),
     [
