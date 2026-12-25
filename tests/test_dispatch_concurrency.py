@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 import hashlib
 import hmac
 import json
@@ -6,10 +7,12 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.db import SessionLocal, engine
+from app.dispatch import _dispatch_one
 from app.main import app
-from app.models import Order
+from app.models import DispatchJob, Offer, Order, utcnow
 
 
 pytestmark = pytest.mark.skipif(
@@ -105,3 +108,83 @@ def test_parallel_accepts_respect_rider_capacity():
                 Order.id.in_(ready_orders),
             ).count()
         assert assigned == rider["capacity"] == 2
+
+
+def test_parallel_dispatch_workers_create_only_one_live_offer_per_order():
+    with TestClient(app) as client:
+        actors = client.post(
+            "/api/eval/actors",
+            json={
+                "riders": 2,
+                "restaurants": 1,
+                "customers": 1,
+                "near": {"lat": 23.0, "lng": 72.5},
+                "rider_capacity": 1,
+            },
+        ).json()
+        customer = actors["customers"][0]
+        restaurant = actors["restaurants"][0]
+        order_response = client.post(
+            "/api/orders",
+            headers={
+                "Authorization": f"Bearer {customer['token']}",
+                "Idempotency-Key": "parallel-dispatch-order",
+            },
+            json={
+                "restaurant_id": restaurant["id"],
+                "items": [{"name": "Meal", "quantity": 1, "unit_price": "10.00"}],
+                "delivery_address": {"lat": 23.0005, "lng": 72.5},
+            },
+        )
+        assert order_response.status_code == 201
+        order = order_response.json()
+        body, signature_headers = _sign_event(
+            {
+                "id": f"evt_parallel_dispatch_{order['id']}",
+                "type": "payment.succeeded",
+                "data": {"order_id": order["id"], "amount": "10.00"},
+            }
+        )
+        assert client.post(
+            "/api/payments/webhook",
+            content=body,
+            headers=signature_headers,
+        ).status_code == 200
+        restaurant_headers = {"Authorization": f"Bearer {restaurant['token']}"}
+        for status in ("ACCEPTED", "READY"):
+            assert client.post(
+                f"/api/orders/{order['id']}/status",
+                headers=restaurant_headers,
+                json={"status": status},
+            ).status_code == 200
+
+        with SessionLocal() as db:
+            now = utcnow()
+            earlier_jobs = db.scalars(
+                select(DispatchJob.available_at).where(
+                    DispatchJob.state == "QUEUED",
+                    DispatchJob.order_id != order["id"],
+                )
+            ).all()
+            job = db.get(DispatchJob, order["id"])
+            assert job is not None
+            job.available_at = min(earlier_jobs, default=now) - timedelta(seconds=1)
+            db.commit()
+
+        def dispatch_once():
+            with SessionLocal() as db:
+                return _dispatch_one(db)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(dispatch_once) for _ in range(2)]
+            [future.result() for future in futures]
+
+        with SessionLocal() as db:
+            offers = db.scalars(
+                select(Offer).where(
+                    Offer.order_id == order["id"],
+                    Offer.status == "OFFERED",
+                    Offer.expires_at > utcnow(),
+                )
+            ).all()
+        assert len(offers) == 1

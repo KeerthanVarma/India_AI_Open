@@ -64,6 +64,6 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-The dispatch race test runs when `TOMATO_TEST_DATABASE_URL` points to a dedicated PostgreSQL test database; it is skipped on SQLite because SQLite does not implement row-level `FOR UPDATE` locks. `python simulator.py --base-url http://localhost:8000` simulates the 300-order/100-rider evaluation target with five-second rider location pings and requires all orders to be delivered within two minutes. The order and rider counts and deadline can be overridden with `--orders`, `--riders`, and `--deadline-seconds`.
+The PostgreSQL concurrency tests cover parallel offer acceptance against rider capacity and competing dispatch workers for one order; they are skipped on SQLite because SQLite does not implement row-level `FOR UPDATE` locks. Set `TOMATO_TEST_DATABASE_URL` to a dedicated PostgreSQL test database to run them. `python simulator.py --base-url http://localhost:8000` simulates the 300-order/100-rider evaluation target with five-second rider location pings and requires all orders to be delivered within two minutes. The order and rider counts and deadline can be overridden with `--orders`, `--riders`, and `--deadline-seconds`.
 
 GitHub Actions runs the complete test suite against a temporary PostgreSQL 16 service on pushes and pull requests.
