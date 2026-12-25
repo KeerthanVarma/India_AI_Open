@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/backend/:path*",
+      "destination": "https://tomato-api-4mcm.onrender.com/:path*"
+    },
+    {
+      "source": "/docs",
+      "destination": "https://tomato-api-4mcm.onrender.com/docs"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "https://tomato-api-4mcm.onrender.com/openapi.json"
+    }
+  ]
+}

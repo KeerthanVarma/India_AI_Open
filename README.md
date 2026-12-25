@@ -22,6 +22,10 @@ Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then re
 
 The root [`render.yaml`](./render.yaml) defines a free evaluation-only deployment in Singapore with generated JWT/admin secrets, PostgreSQL, health checks, and the required evaluation hooks. In Render, create a Blueprint from this public repository and review its resources before syncing. This template intentionally sets the test webhook secret and enables actor creation; do not use it for real payments or production traffic. Render's free web service can sleep when idle, and its free PostgreSQL database expires after 30 days. Upgrade both plans and replace the webhook secret before any durable/public production use. The app automatically adapts Render's `postgres://`/`postgresql://` database URL to the installed psycopg driver.
 
+### Vercel demo frontend
+
+The static demo UI is in `frontend/`. Import this repository into Vercel with `frontend` as the Root Directory. Configure the server-side environment variables `TOMATO_API_ORIGIN=https://tomato-api-4mcm.onrender.com` and `WEBHOOK_SECRET=whsec_aiopen_r2_test`, then deploy. The demo payment function keeps the webhook secret on the server and only signs payment events for orders owned by the authenticated customer. This mock payment setup is evaluation-only; do not use it as a real payment flow.
+
 Important environment settings:
 
 | Variable | Purpose |

@@ -1,0 +1,320 @@
+const API_PREFIX = "/backend";
+const NEAR = { lat: 23.0, lng: 72.5 };
+const $ = (id) => document.getElementById(id);
+
+let actors = null;
+let activeOrder = null;
+let rider = null;
+let riderToken = null;
+let eventController = null;
+let eventTotal = 0;
+
+function setMessage(message, kind = "") {
+  const node = $("workflow-message");
+  node.textContent = message;
+  node.className = `notice ${kind}`.trim();
+}
+
+function setBusy(busy) {
+  $("run-demo").disabled = busy;
+  $("create-order").disabled = busy || !actors;
+}
+
+async function api(path, { token, method = "GET", body, signal, extraHeaders = {} } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  Object.assign(headers, extraHeaders);
+  const response = await fetch(`${API_PREFIX}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  const raw = await response.text();
+  let result = {};
+  if (raw) {
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      result = { message: raw };
+    }
+  }
+  if (!response.ok) {
+    throw new Error(result.error?.message || result.message || `Request failed (${response.status})`);
+  }
+  return result;
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function recordEvent(message) {
+  const list = $("event-list");
+  const empty = list.querySelector(".empty-event");
+  if (empty) empty.remove();
+  const item = document.createElement("li");
+  item.textContent = `${new Date().toLocaleTimeString()}  ${message}`;
+  list.prepend(item);
+  eventTotal += 1;
+  $("event-count").textContent = `${eventTotal} ${eventTotal === 1 ? "event" : "events"}`;
+}
+
+function applyOrderData(order) {
+  $("order-summary").hidden = false;
+  $("order-id").textContent = order.id;
+  $("order-status").textContent = order.status;
+  $("order-total").textContent = `$${Number(order.total).toFixed(2)}`;
+  $("tracking-status").textContent = order.status;
+  if (order.rider_id) $("rider-id").textContent = `${order.rider_id.slice(0, 8)}…`;
+  $("dispatch-label").textContent = order.rider_id ? "Rider assigned" : `Order ${order.status.toLowerCase()}`;
+}
+
+function applyTrackingEvent(event) {
+  if (event.status) {
+    $("tracking-status").textContent = event.status;
+    $("order-status").textContent = event.status;
+  }
+  if (event.rider) {
+    $("dispatch-label").textContent = `Rider ${event.rider.id.slice(0, 8)}… is moving`;
+  }
+  if (event.eta_minutes !== undefined) {
+    $("tracking-eta").textContent = `${event.eta_minutes} min`;
+    $("hero-eta").textContent = `${event.eta_minutes}m`;
+  }
+  recordEvent(`${event.type || "order_update"}${event.status ? ` · ${event.status}` : ""}${event.eta_minutes !== undefined ? ` · ETA ${event.eta_minutes} min` : ""}`);
+}
+
+async function startTracking(orderId, token) {
+  if (eventController) eventController.abort();
+  eventController = new AbortController();
+  $("stream-state").classList.remove("connected");
+  $("stream-state").innerHTML = "<span></span> CONNECTING";
+  try {
+    const response = await fetch(`${API_PREFIX}/api/orders/${encodeURIComponent(orderId)}/track`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: eventController.signal,
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`Tracking stream failed (${response.status})`);
+    }
+    $("stream-state").classList.add("connected");
+    $("stream-state").innerHTML = "<span></span> LIVE STREAM";
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (!eventController.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const chunk of chunks) {
+        const data = chunk.split("\n").find((line) => line.startsWith("data: "));
+        if (!data) continue;
+        try {
+          applyTrackingEvent(JSON.parse(data.slice(6)));
+        } catch (error) {
+          recordEvent(`Could not parse tracking event: ${error.message}`);
+        }
+      }
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      $("stream-state").classList.remove("connected");
+      $("stream-state").innerHTML = "<span></span> STREAM INTERRUPTED";
+      recordEvent(error.message);
+    }
+  }
+}
+
+async function makeDemoOrder() {
+  if (!actors) {
+    actors = await api("/api/eval/actors", {
+      method: "POST",
+      body: { riders: 1, restaurants: 1, customers: 1, near: NEAR, rider_capacity: 2 },
+    });
+    rider = actors.riders[0];
+    riderToken = rider.token;
+    setMessage("Test actors are ready. Creating your order…", "success");
+  }
+
+  const quantity = Number($("item-quantity").value);
+  const unitPrice = Number($("item-price").value);
+  const latitude = Number($("delivery-latitude").value);
+  const longitude = Number($("delivery-longitude").value);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+    throw new Error("Enter a valid quantity and unit price.");
+  }
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new Error("Enter valid delivery coordinates.");
+  }
+
+  const order = await api("/api/orders", {
+    method: "POST",
+    token: actors.customers[0].token,
+    extraHeaders: { "Idempotency-Key": `tomato-demo-${crypto.randomUUID()}` },
+    body: {
+      restaurant_id: actors.restaurants[0].id,
+      items: [{ name: $("item-name").value.trim() || "Tomato special", quantity, unit_price: unitPrice.toFixed(2) }],
+      delivery_address: { lat: latitude, lng: longitude },
+    },
+  });
+  activeOrder = { ...order, latitude, longitude };
+  applyOrderData(order);
+  $("ask-support").disabled = false;
+  $("copy-token").disabled = false;
+  $("move-rider").disabled = true;
+  $("complete-delivery").disabled = true;
+  void startTracking(order.id, actors.customers[0].token);
+
+  setMessage("Payment is being confirmed by the server-side mock provider…");
+  const paymentResponse = await fetch("/api/demo-payment", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${actors.customers[0].token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ order_id: order.id }),
+  });
+  const paymentResult = await paymentResponse.json();
+  if (!paymentResponse.ok) {
+    throw new Error(paymentResult.error?.message || "Mock payment could not be confirmed.");
+  }
+  recordEvent("payment_succeeded");
+
+  for (const status of ["ACCEPTED", "READY"]) {
+    const updated = await api(`/api/orders/${order.id}/status`, {
+      method: "POST",
+      token: actors.restaurants[0].token,
+      body: { status },
+    });
+    applyOrderData(updated);
+    recordEvent(`status_changed · ${status}`);
+  }
+
+  setMessage("Order is ready. Waiting for the nearest rider offer…");
+  for (let attempt = 0; attempt < 45; attempt += 1) {
+    const response = await api(`/api/riders/${rider.id}/offers`, { token: rider.token });
+    const offer = response.offers.find((candidate) => candidate.order_id === order.id);
+    if (offer) {
+      const accepted = await api(`/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, {
+        method: "POST",
+        token: rider.token,
+        body: {},
+      });
+      $("rider-id").textContent = `${accepted.rider_id.slice(0, 8)}…`;
+      $("move-rider").disabled = false;
+      $("complete-delivery").disabled = false;
+      setMessage("Rider accepted the offer. Live tracking is connected.", "success");
+      recordEvent("rider_assigned");
+      return;
+    }
+    await pause(1000);
+  }
+  throw new Error("No rider offer arrived within 45 seconds. Check dispatch worker status and rider freshness.");
+}
+
+async function runDemo() {
+  setBusy(true);
+  try {
+    if (!actors) setMessage("Creating a customer, restaurant, and rider…");
+    await makeDemoOrder();
+  } catch (error) {
+    setMessage(error.message, "error");
+    recordEvent(`error · ${error.message}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function sendRiderPing() {
+  if (!activeOrder || !rider || !riderToken) return;
+  $("move-rider").disabled = true;
+  try {
+    await api(`/api/riders/${rider.id}/location`, {
+      method: "POST",
+      token: riderToken,
+      body: { latitude: activeOrder.latitude, longitude: activeOrder.longitude },
+    });
+    setMessage("Rider location ping sent. The tracking stream will update the ETA.", "success");
+  } catch (error) {
+    setMessage(error.message, "error");
+  } finally {
+    $("move-rider").disabled = false;
+  }
+}
+
+async function completeDelivery() {
+  if (!activeOrder || !rider || !riderToken) return;
+  $("complete-delivery").disabled = true;
+  try {
+    for (const status of ["PICKED_UP", "DELIVERED"]) {
+      const updated = await api(`/api/orders/${activeOrder.id}/status`, {
+        method: "POST",
+        token: riderToken,
+        body: { status },
+      });
+      applyOrderData(updated);
+      recordEvent(`status_changed · ${status}`);
+    }
+    setMessage("Delivery completed.", "success");
+  } catch (error) {
+    setMessage(error.message, "error");
+    $("complete-delivery").disabled = false;
+  }
+}
+
+async function askSupport() {
+  if (!activeOrder || !actors) return;
+  $("ask-support").disabled = true;
+  $("support-answer").textContent = "Looking up order data…";
+  try {
+    const result = await api("/api/support/ask", {
+      method: "POST",
+      token: actors.customers[0].token,
+      body: { order_id: activeOrder.id, question: $("support-question").value },
+    });
+    $("support-answer").textContent = result.answer;
+    $("support-answer").classList.add("has-answer");
+  } catch (error) {
+    $("support-answer").textContent = error.message;
+    $("support-answer").classList.add("has-answer");
+  } finally {
+    $("ask-support").disabled = false;
+  }
+}
+
+async function checkHealth() {
+  const pill = $("service-label").parentElement;
+  try {
+    await api("/health");
+    pill.classList.add("online");
+    pill.classList.remove("offline");
+    $("service-label").textContent = "API online";
+    $("create-order").disabled = false;
+  } catch {
+    pill.classList.add("offline");
+    pill.classList.remove("online");
+    $("service-label").textContent = "API waking";
+    $("create-order").disabled = true;
+  }
+}
+
+$("run-demo").addEventListener("click", runDemo);
+$("create-order").addEventListener("click", runDemo);
+$("move-rider").addEventListener("click", sendRiderPing);
+$("complete-delivery").addEventListener("click", completeDelivery);
+$("ask-support").addEventListener("click", askSupport);
+$("copy-token").addEventListener("click", async () => {
+  if (!actors?.customers[0]?.token) return;
+  try {
+    await navigator.clipboard.writeText(actors.customers[0].token);
+    setMessage("Customer token copied. Treat it like a password.", "success");
+  } catch {
+    setMessage("Clipboard access was blocked by the browser.", "error");
+  }
+});
+
+void checkHealth();
