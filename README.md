@@ -2,6 +2,14 @@
 
 FastAPI service for authenticated ordering, payment-gated state transitions, durable asynchronous dispatch, rider location updates, and SSE tracking. The OpenAPI UI is available at `/docs`.
 
+## Live backend
+
+- API health: [https://tomato-api-4mcm.onrender.com/health](https://tomato-api-4mcm.onrender.com/health)
+- OpenAPI docs: [https://tomato-api-4mcm.onrender.com/docs](https://tomato-api-4mcm.onrender.com/docs)
+- Architecture and data model: [ARCHITECTURE.md](./ARCHITECTURE.md)
+
+The health and docs pages are public. API operations require the role-specific bearer token described below. The Render free service can sleep when idle, so its first request may be slow.
+
 ## Run locally
 
 ```powershell
@@ -42,6 +50,24 @@ Important environment settings:
 
 After bootstrapping the first admin, create restaurants and riders through `POST /api/admin/users`. Customers can self-register through `POST /api/auth/register`. Both return a bearer token. Rider registration by an admin requires an initial `latitude` and `longitude`.
 
+### Evaluation test logins
+
+The evaluation deployment enables `POST /api/eval/actors`. Call it to create fresh customer, restaurant, and rider test identities; its response contains one JWT per identity. Keep the returned tokens private and send them as `Authorization: Bearer <token>`. This endpoint creates new rows each time, and is disabled by default outside the evaluation deployment. There are no fixed test passwords or JWTs in the repository.
+
+```powershell
+$actors = Invoke-RestMethod -Method Post `
+  -Uri "https://tomato-api-4mcm.onrender.com/api/eval/actors" `
+  -ContentType "application/json" `
+  -Body (@{
+    riders = 1
+    restaurants = 1
+    customers = 1
+    near = @{ lat = 23.0; lng = 72.5 }
+    rider_capacity = 2
+  } | ConvertTo-Json -Depth 4)
+$actors | ConvertTo-Json -Depth 5
+```
+
 ## API outline
 
 - `POST /api/orders` — customer bearer token, `Idempotency-Key`, restaurant ID, line items, and delivery coordinates (top-level `delivery_latitude`/`delivery_longitude` or `delivery_address: {lat, lng}`). Returns `id`, `status`, and `total`.
@@ -57,6 +83,28 @@ After bootstrapping the first admin, create restaurants and riders through `POST
 - `POST /api/support/ask` — customer-only, order-grounded answers to tracking and delay questions. Answers and operations delay classifications use database lookup tools and explicitly report when order data does not establish a cause.
 
 All errors use `{"error":{"code":"...","message":"..."}}`; validation errors additionally include `details`.
+
+## Feature status
+
+| Requirement | Status | Implementation |
+| --- | --- | --- |
+| M1 authentication, roles, validation, shared errors | Implemented | HS256 JWTs, role checks, Pydantic request validation, and one error envelope. Admins provision restaurant and rider accounts. |
+| M2 order state machine and idempotency | Implemented | Legal transitions are enforced; order keys are unique per customer and bound to a request hash. |
+| M3 location ingestion and offline riders | Implemented | Pings replace the current rider coordinate and timestamp; riders older than 60 seconds are excluded. |
+| M4 asynchronous dispatch and capacity safety | Implemented | A database-backed worker runs outside HTTP requests; PostgreSQL row locks and a unique live-offer index guard concurrent workers. |
+| M5 realtime tracking and ETA | Implemented | Authenticated SSE streams status and rider updates; ETA is a straight-line estimate. |
+| M6 signed, idempotent payment webhook | Implemented with mock payments | HMAC signatures, a five-minute timestamp window, event-ID deduplication, and amount checks are enforced. |
+| M7 order-grounded support and delay classification | Implemented with deterministic tools | `lookup_order` and `classify_delay` read order data; no external LLM is called. |
+| G1 dispatch race integration tests | Implemented | PostgreSQL tests cover competing workers and parallel acceptances; SQLite skips lock-dependent tests. |
+| G2 300-order / 100-rider simulator | Implemented | `simulator.py` exercises the delivery flow and five-second location pings. |
+| Bonus batching and surge pricing | Not implemented | No batching or surge assignment logic is present. |
+
+The simulator and database-lock design are intended for the evaluation workload, but the Render free plan cannot guarantee a seconds-level dispatch SLA. Run `python simulator.py --base-url <api-origin>` against an always-on PostgreSQL deployment to measure the target in that environment.
+
+## AI usage log
+
+- Development: AI coding assistance was used to help implement and review the backend, troubleshoot tests, and write documentation. The API's factual answers are grounded in stored order data as described above.
+- Runtime support: `POST /api/support/ask` calls the exact internal tools `lookup_order` and `classify_delay`. The answer's status comes from the stored order; the service does not call an external AI model or invent an unobserved status.
 
 ## Dispatch and concurrency
 
