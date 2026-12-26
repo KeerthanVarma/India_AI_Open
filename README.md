@@ -2,13 +2,14 @@
 
 FastAPI service for authenticated ordering, payment-gated state transitions, durable asynchronous dispatch, rider location updates, and SSE tracking. The OpenAPI UI is available at `/docs`.
 
-## Live backend
+## Live deployment
 
+- Demo frontend: [Tomato Live](https://tomato-live.vercel.app)
 - API health: [https://tomato-api-4mcm.onrender.com/health](https://tomato-api-4mcm.onrender.com/health)
 - OpenAPI docs: [https://tomato-api-4mcm.onrender.com/docs](https://tomato-api-4mcm.onrender.com/docs)
 - Architecture and data model: [ARCHITECTURE.md](./ARCHITECTURE.md)
 
-The health and docs pages are public. API operations require the role-specific bearer token described below. The Render free service can sleep when idle, so its first request may be slow.
+The frontend, health, and docs pages load without authentication. Order and operations actions require the role-specific bearer tokens described below. The Render free service can sleep when idle, so its first API request may be slow.
 
 ## Run locally
 
@@ -32,7 +33,7 @@ Start from `.env.example` (`Copy-Item .env.example .env` in PowerShell), then re
 The root [`render.yaml`](./render.yaml) defines a free evaluation-only deployment in Singapore with generated JWT/admin secrets, PostgreSQL, health checks, and the required evaluation hooks. In Render, create a Blueprint from this public repository and review its resources before syncing. This template intentionally sets the test webhook secret and enables actor creation; do not use it for real payments or production traffic. Render's free web service can sleep when idle, and its free PostgreSQL database expires after 30 days. The `render-keep-warm` GitHub Actions workflow pings `/health` every 5 minutes to reduce cold starts. Keeping the service warm continuously can use about 720 of the workspace's 750 monthly free instance-hours, and scheduled jobs can be delayed, so this is not a hard latency guarantee. Upgrade both plans and replace the webhook secret before any durable/public production use. The app automatically adapts Render's `postgres://`/`postgresql://` database URL to the installed psycopg driver.
 
 ### Vercel frontend
-The static demo UI is in `frontend/`. Import this repository into Vercel with `frontend` as the Root Directory. Configure the server-side environment variables `TOMATO_API_ORIGIN=https://tomato-api-4mcm.onrender.com` and `WEBHOOK_SECRET=whsec_aiopen_r2_test`, then deploy. The demo payment function keeps the webhook secret on the server and only signs payment events for orders owned by the authenticated customer. This mock payment setup is evaluation-only; do not use it as a real payment flow.
+The static demo UI in `frontend/` is deployed at [tomato-live.vercel.app](https://tomato-live.vercel.app). The Vercel project uses `frontend/` as its Root Directory and the server-side environment variables `TOMATO_API_ORIGIN=https://tomato-api-4mcm.onrender.com` and `WEBHOOK_SECRET=whsec_aiopen_r2_test`. Git pushes to `main` trigger production deployment. The demo payment function keeps the webhook secret on the server and only signs payment events for orders owned by the authenticated customer. This mock payment setup is evaluation-only; do not use it as a real payment flow.
 
 The page's **Live operations** section reads actual recent orders, delivery coordinates, rider locations, freshness, and capacity from the admin-only `GET /api/ops/dashboard` endpoint. Connect with an admin JWT; the browser keeps it in `sessionStorage` and polls every five seconds only while the tab is visible. For first-time setup or session recovery, enter the backend's `ADMIN_BOOTSTRAP_TOKEN` in the page. The key creates the first admin through the one-time bootstrap route or mints a fresh seven-day JWT for an existing admin. Copy and store that JWT securely if you need to reconnect after the tab session ends. Treat the backend key as a privileged secret; never put it in Vercel's public frontend environment or source code. OpenStreetMap tiles require a network connection; tables remain available if the map service is unavailable. The separate demo workflow still creates evaluation actors and simulated rider movement, and is explicitly labeled as a demo.
 
